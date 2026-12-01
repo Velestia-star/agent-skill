@@ -74,6 +74,7 @@ window.__ModuleLoader__.load({
       'team.summary': '{running} 工作中 · {total} 个',
       'team.running': '工作中',
       'team.idle': '空闲',
+      'team.done': '已完成',
       'team.current': '当前',
       'team.currentSession': '当前会话',
       'team.main': '主会话',
@@ -254,6 +255,7 @@ window.__ModuleLoader__.load({
       'team.summary': '{running} running · {total} total',
       'team.running': 'Running',
       'team.idle': 'Idle',
+      'team.done': 'Completed',
       'team.current': 'Current',
       'team.currentSession': 'Current conversation',
       'team.main': 'Main conversation',
@@ -494,6 +496,23 @@ window.__ModuleLoader__.load({
       if (timing.active === undefined) return timing.settledMs
       const end = activity === 'running' ? now : timing.active.through
       return timing.settledMs + Math.max(0, end - timing.active.since)
+    }
+
+    /**
+     * The shipped catalog derives activity from the client Session controller,
+     * not from a catalog snapshot. Copy that live source so a finished child
+     * stops looking "running" immediately instead of at the next panel poll.
+     */
+    function teamNodeRunning(sessionStatuses, sessionSummaries, id) {
+      const status =
+        typeof sessionStatuses?.get === 'function'
+          ? sessionStatuses.get(id)
+          : sessionStatuses?.[id]
+      return (status?.running ?? sessionSummaries?.[id]?.running) === true
+    }
+
+    function teamNodeDone(summary) {
+      return summary?.projectionValues?.subagentTiming?.lastTurnCompleted === true
     }
 
     function formatTeamTokens(value) {
@@ -968,6 +987,7 @@ window.__ModuleLoader__.load({
     function AgentTeamButton(props) {
       const sessionId = typeof props?.sessionId === 'string' ? props.sessionId : ''
       const sessionSummaries = props.useSessions((state) => state.byId)
+      const sessionStatuses = props.useSessionStatus((value) => value)
       const [open, setOpen] = useState(false)
       const [status, setStatus] = useState('idle')
       const [data, setData] = useState(null)
@@ -977,6 +997,7 @@ window.__ModuleLoader__.load({
       const [expanded, setExpanded] = useState({})
       const [branchLoading, setBranchLoading] = useState({})
       const [branchErrors, setBranchErrors] = useState({})
+      const [now, setNow] = useState(() => Date.now())
       const buttonRef = useRef(null)
       const dialogRef = useRef(null)
       const abortRef = useRef(null)
@@ -988,6 +1009,27 @@ window.__ModuleLoader__.load({
       const inflightRef = useRef(false)
       const pausedRef = useRef(false)
       const mountedRef = useRef(true)
+
+      // Same cadence as the shipped subagent catalog: a one-second tick while
+      // any loaded child is running, so the active-turn duration advances
+      // smoothly instead of jumping whenever the five-second tree poll lands.
+      const liveRunning = useMemo(() => {
+        for (const list of Object.values(branches)) {
+          if (!Array.isArray(list)) continue
+          for (const node of list) {
+            if (!node || typeof node.id !== 'string') continue
+            if (teamNodeRunning(sessionStatuses, sessionSummaries, node.id)) return true
+          }
+        }
+        return false
+      }, [branches, sessionStatuses, sessionSummaries])
+
+      useEffect(() => {
+        if (!open || !liveRunning) return undefined
+        setNow(Date.now())
+        const timer = window.setInterval(() => setNow(Date.now()), 1000)
+        return () => window.clearInterval(timer)
+      }, [open, liveRunning])
 
       useEffect(() => {
         mountedRef.current = true
@@ -1335,8 +1377,9 @@ window.__ModuleLoader__.load({
           loadedNodes.push(node)
         }
       }
-      const now = Date.now()
-      const running = loadedNodes.filter((node) => node.kind === 'child' && node.activity === 'running').length
+      const running = loadedNodes.filter(
+        (node) => node.kind === 'child' && teamNodeRunning(sessionStatuses, sessionSummaries, node.id),
+      ).length
       const total = loadedNodes.filter((node) => node.kind === 'child').length
       const currentId = data?.currentId ?? sessionId
       const rootId = data?.rootId ?? sessionId
@@ -1353,13 +1396,25 @@ window.__ModuleLoader__.load({
         const isLoading = branchLoading[id] === true
         const branchError = branchErrors[id]
         const isCurrent = id === currentId
-        const isRunning = node.activity === 'running'
         const diagnostic = node.kind === 'diagnostic'
         const expandable = !diagnostic && node.mode !== 'external'
         const label = node.label || node.name || shortId(id)
         const summary = sessionSummaries?.[id]
-        const durationText = formatTeamDuration(teamActivityDuration(summary, node.activity, now))
+        const isRunning = teamNodeRunning(sessionStatuses, sessionSummaries, id)
+        const completed = !isRunning && !diagnostic && node.mode !== 'external' && teamNodeDone(summary)
+        const activity = isRunning ? 'running' : 'inactive'
+        const durationText = formatTeamDuration(teamActivityDuration(summary, activity, now))
         const tokenText = formatTeamTokens(teamTokenTotal(summary))
+        const dotClass = isRunning
+          ? 'asa-team-dot-running'
+          : completed
+            ? 'asa-team-dot-done'
+            : 'asa-team-dot-idle'
+        const dotLabel = isRunning
+          ? t('team.running')
+          : completed
+            ? t('team.done')
+            : t('team.idle')
         const meta = diagnostic
           ? t('team.diagnostic', { reason: node.reason ?? '' })
           : `${tokenText} · ${durationText}`
@@ -1402,8 +1457,8 @@ window.__ModuleLoader__.load({
               const pieces = [
                 h('span', {
                   key: 'dot',
-                  className: `asa-team-dot ${isRunning ? 'asa-team-dot-running' : 'asa-team-dot-idle'}`,
-                  'aria-label': isRunning ? t('team.running') : t('team.idle'),
+                  className: `asa-team-dot ${dotClass}`,
+                  'aria-label': dotLabel,
                 }),
                 h('span', { key: 'name', className: 'asa-team-name' }, label),
                 isCurrent
@@ -3431,6 +3486,8 @@ window.__ModuleLoader__.load({
 .asa-team-branch-error { color:var(--dsw-alias-state-error-primary,#c0392b); }
 .asa-team-dot { flex:none; width:7px; height:7px; border-radius:50%; }
 .asa-team-dot-running { background:var(--dsw-alias-state-success-primary,#2e8b57); }
+.asa-team-dot-done { background:transparent; box-sizing:border-box;
+  border:1.5px solid var(--dsw-alias-state-success-primary,#2e8b57); }
 .asa-team-dot-idle { background:var(--dsw-alias-state-idle-primary,#8a8a95); }
 .asa-team-name { font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .asa-team-current { flex:none; padding:0 5px; border-radius:999px; border:1px solid var(--dsw-alias-brand-primary,#3b6ef5);
