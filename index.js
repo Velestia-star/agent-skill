@@ -957,19 +957,31 @@ function collectToolNames(ctx) {
   const tools = useService(ctx, 'tools')
   if (!tools) return []
   const names = new Set()
-  const attempts = [
-    () => (typeof tools.getAll === 'function' ? tools.getAll() : undefined),
-    () => (typeof tools.definitions === 'function' ? tools.definitions(undefined) : undefined),
-    () => (typeof tools.schemas === 'function' ? tools.schemas(undefined) : undefined),
-  ]
-  for (const attempt of attempts) {
+  const absorb = (attempt) => {
     try {
       absorbToolNames(attempt(), names)
     } catch {
       /* method shape differs or the root is not ready yet */
     }
   }
-  names.delete(TOOL_NAME)
+  if (typeof tools.getAll === 'function') {
+    absorb(() => tools.getAll())
+    // Scoped tools (a preset's read/pwsh/web tools) are not in the unscoped
+    // view. Reading every live agent's view collects the presets currently in
+    // use without guessing a preset id or coupling to the preset registry.
+    const agentsService = useService(ctx, 'agents')
+    if (agentsService && typeof agentsService.list === 'function') {
+      try {
+        for (const agent of agentsService.list() || []) {
+          if (agent && typeof agent === 'object') absorb(() => tools.getAll(agent))
+        }
+      } catch {
+        /* agent registry unavailable during startup */
+      }
+    }
+  }
+  absorb(() => (typeof tools.definitions === 'function' ? tools.definitions(undefined) : undefined))
+  absorb(() => (typeof tools.schemas === 'function' ? tools.schemas(undefined) : undefined))
   names.delete(RUN_CODE_NAME)
   return [...names].sort()
 }
@@ -980,19 +992,21 @@ function collectToolNames(ctx) {
  * root can actually offer, or the whole restriction is rejected.
  */
 function collectChildToolNames(tools, agent) {
-  if (!tools || typeof tools.getAll !== 'function') return { ok: false, names: new Set() }
+  if (!tools || typeof tools.getAll !== 'function') {
+    return { ok: false, ptcOnly: false, names: new Set() }
+  }
   try {
     const offered = tools.getAll(agent)
-    if (!Array.isArray(offered)) return { ok: false, names: new Set() }
+    if (!Array.isArray(offered)) return { ok: false, ptcOnly: false, names: new Set() }
     const raw = new Set()
     absorbToolNames(offered, raw)
     // A PTC root reports only the program entry; the underlying tool names are
     // not visible through getAll, so do not turn that into an empty allowlist.
     const ptcOnly = raw.size === 1 && raw.has(RUN_CODE_NAME)
     const names = new Set([...raw].filter((name) => name !== RUN_CODE_NAME))
-    return { ok: !ptcOnly, names }
+    return { ok: !ptcOnly, ptcOnly, names }
   } catch {
-    return { ok: false, names: new Set() }
+    return { ok: false, ptcOnly: false, names: new Set() }
   }
 }
 
@@ -1020,7 +1034,9 @@ function definitionForRule(rule, agents) {
     if (byName !== undefined) return byName
   }
   if (typeof rule?.label !== 'string' || rule.label === '') return undefined
-  return agents.find((agent) => agent?.name === rule.label || agent?.displayName === rule.label)
+  const byLabel = agents.filter((agent) => agent?.name === rule.label || agent?.displayName === rule.label)
+  // A legacy label-only match must not guess between colliding display names.
+  return byLabel.length === 1 ? byLabel[0] : undefined
 }
 
 function childRuleRecord(rule, at = Date.now()) {
@@ -1227,7 +1243,7 @@ export function apply(ctx) {
    * }
    */
   const childRules = new Map()
-  /** childId -> disposer of the scope tool restriction */
+  /** childId -> { agent, dispose } for the scope tool restriction */
   const restrictionDisposers = new Map()
   /** agentId -> () => void  (session-scoped skill section) */
   const sessionSections = new Map()
@@ -1244,9 +1260,11 @@ export function apply(ctx) {
 
   const persistChildRule = async (childId, rule) => {
     try {
-      const children = await readChildRules()
-      children[childId] = childRuleRecord(rule)
-      await writeChildRules(children)
+      await withMutation(async () => {
+        const children = await readChildRules()
+        children[childId] = childRuleRecord(rule)
+        await writeChildRules(children)
+      })
     } catch (error) {
       logWarn(`could not persist child rule: ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -1255,11 +1273,13 @@ export function apply(ctx) {
   const dropChildRule = async (childId) => {
     childRules.delete(childId)
     try {
-      const children = await readChildRules()
-      if (children[childId] !== undefined) {
-        delete children[childId]
-        await writeChildRules(children)
-      }
+      await withMutation(async () => {
+        const children = await readChildRules()
+        if (children[childId] !== undefined) {
+          delete children[childId]
+          await writeChildRules(children)
+        }
+      })
     } catch {
       /* the in-memory rule is already gone */
     }
@@ -1960,7 +1980,14 @@ export function apply(ctx) {
     if (rule.agentId !== undefined) return null
     const definition = definitionForRule(rule, currentAgents)
     if (definition && Array.isArray(definition.tools) && definition.tools.length > 0) {
-      return new Set(definition.tools)
+      // Remember the resolved identity on the in-memory rule; a later save or
+      // resume uses it directly instead of matching a mutable display label.
+      rule.agentId = definition.id
+      rule.agentName = definition.name
+      // Materialize the migrated allowlist as well: future calls see a
+      // non-null allow and must not take the "new wildcard rule" path again.
+      rule.allow = new Set(definition.tools)
+      return rule.allow
     }
     return null
   }
@@ -1993,7 +2020,21 @@ export function apply(ctx) {
 
   const applyChildRestriction = (agent, rule) => {
     const id = agent?.id ?? agent?.session?.id
-    if (typeof id === 'string' && restrictionDisposers.has(id)) return
+    if (typeof id === 'string') {
+      const existing = restrictionDisposers.get(id)
+      if (existing !== undefined) {
+        // The same Agent can hit the listener and the post-activation backstop;
+        // a resumed child reuses the id with a new Agent object and needs a
+        // fresh scoped restriction after the old scope was disposed.
+        if (existing.agent === agent) return
+        try {
+          existing.dispose()
+        } catch {
+          /* the old scope may already have disposed it */
+        }
+        restrictionDisposers.delete(id)
+      }
+    }
     let tools
     try {
       // `ctx.tools` is the traceable, scope-bound accessor; `ctx.get('tools')`
@@ -2018,6 +2059,14 @@ export function apply(ctx) {
     if (allow === null) {
       if (canDelegate) return
       filter = { deny: [TOOL_NAME] }
+    } else if (offered.ptcOnly) {
+      // A PTC root exposes only `run_code` through getAll; the allowlist names
+      // are the underlying bindings restrict() masks. Do not empty it because
+      // the visible view contains only the program entry.
+      const allowed = [...allow].filter((name) => name !== TOOL_NAME && name !== RUN_CODE_NAME)
+      if (canDelegate && allow.has(TOOL_NAME)) allowed.push(TOOL_NAME)
+      allowed.sort()
+      filter = { allow: allowed }
     } else {
       const allowed = []
       for (const name of allow) {
@@ -2034,13 +2083,37 @@ export function apply(ctx) {
       filter = { allow: allowed }
     }
 
-    try {
-      // `restrict` registers its disposer on the child's own scope (the
-      // traceable tools proxy rebinds `ctx` to agent.ctx).
-      const dispose = tools.restrict(filter)
-      if (typeof dispose === 'function' && typeof id === 'string') restrictionDisposers.set(id, dispose)
-    } catch (error) {
-      logWarn(`tool restriction failed: ${error instanceof Error ? error.message : String(error)}`)
+    let dispose
+    const install = (candidate) => {
+      try {
+        // `restrict` registers its disposer on the child's own scope (the
+        // traceable tools proxy rebinds `ctx` to agent.ctx).
+        const result = tools.restrict(candidate)
+        if (typeof result === 'function') return result
+      } catch (error) {
+        logWarn(`tool restriction failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      return undefined
+    }
+    dispose = install(filter)
+    if (dispose === undefined && filter.allow !== undefined) {
+      // Fail safe: an allow entry from an own-layer registration (for example
+      // a child's structured_output) is visible but not inherited, so DSH
+      // rejects the whole allow mask. A deny mask over the offered set still
+      // removes every other visible tool; the guard remains the backstop.
+      const allowed = new Set(filter.allow)
+      const denied = []
+      if (offered.ok) {
+        for (const name of offered.names) {
+          if (!allowed.has(name)) denied.push(name)
+        }
+      }
+      if (!allowed.has(TOOL_NAME) && (allow !== null || !canDelegate)) denied.push(TOOL_NAME)
+      const unique = [...new Set(denied)].filter((name) => name !== RUN_CODE_NAME)
+      if (unique.length > 0) dispose = install({ deny: unique })
+    }
+    if (dispose !== undefined && typeof id === 'string') {
+      restrictionDisposers.set(id, { agent, dispose })
     }
   }
 
@@ -2070,6 +2143,10 @@ export function apply(ctx) {
           if (rule === undefined) return undefined
           const name = typeof exec?.name === 'string' ? exec.name : exec?.schema?.name
           if (name === undefined) return undefined
+          // The PTC program entry is the wrapper for every binding; each inner
+          // binding call is checked by name below. Denying run_code itself
+          // would make every restricted child unusable under a PTC root.
+          if (name === RUN_CODE_NAME) return undefined
           const allow = effectiveChildAllow(rule)
           const canDelegate = canChildDelegate(rule, agent)
           if (name === TOOL_NAME) {
@@ -2099,6 +2176,18 @@ export function apply(ctx) {
       if (rule !== undefined) applyChildRestriction(agent, rule)
       syncSessionSection(agent)
     })
+    ctx.on('agent/disposed', ({ agent }) => {
+      const id = agent?.id ?? agent?.session?.id
+      if (typeof id !== 'string') return
+      const entry = restrictionDisposers.get(id)
+      if (entry === undefined || entry.agent !== agent) return
+      try {
+        entry.dispose()
+      } catch {
+        /* scope unwind may already have run the disposer */
+      }
+      restrictionDisposers.delete(id)
+    })
   } catch (error) {
     logWarn(`agent lifecycle listener failed: ${error instanceof Error ? error.message : String(error)}`)
   }
@@ -2112,9 +2201,9 @@ export function apply(ctx) {
       }
     }
     sessionSections.clear()
-    for (const dispose of restrictionDisposers.values()) {
+    for (const entry of restrictionDisposers.values()) {
       try {
-        dispose()
+        entry.dispose()
       } catch {
         /* ignore */
       }
@@ -2242,10 +2331,12 @@ export function apply(ctx) {
       childRules.delete(childId)
       childRules.set(activation.childId, rule)
       try {
-        const children = await readChildRules()
-        delete children[childId]
-        children[activation.childId] = childRuleRecord(rule)
-        await writeChildRules(children)
+        await withMutation(async () => {
+          const children = await readChildRules()
+          delete children[childId]
+          children[activation.childId] = childRuleRecord(rule)
+          await writeChildRules(children)
+        })
       } catch {
         /* the in-memory rule still covers this process */
       }

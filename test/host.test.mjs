@@ -376,7 +376,7 @@ test('state route reports agents, skills, models, tools, workspaces and sessions
   assert.equal(json.sessions.find((session) => session.id === 'session-beta').workspacePath, workspaceB)
   assert.equal(json.sessions.find((session) => session.id === 'session-alpha').title, 'title:session-alpha')
   assert.equal(json.paths.globalSkills, path.join(root, 'dsh-home', 'skills'))
-  assert.ok(json.tools.includes('delegate_agent') === false, 'delegate_agent is hidden from the tool picker')
+  assert.ok(json.tools.includes('delegate_agent'), 'delegate_agent is selectable so a restricted manager can keep delegation')
 })
 
 test('team route returns the running and idle members of the conversation tree', async () => {
@@ -1016,7 +1016,7 @@ test('the state route and current getAll tool shape drive the allowlist picker',
     assert.equal(status, 200)
     assert.ok(json.tools.includes('read'), 'read should be listed by getAll()')
     assert.ok(json.tools.includes('grep'), 'grep should be listed by getAll()')
-    assert.ok(json.tools.includes('delegate_agent') === false, 'delegate_agent stays out of the picker')
+    assert.ok(json.tools.includes('delegate_agent'), 'delegate_agent is offered by the picker')
   } finally {
     harness.state.tools.delete('read')
     harness.state.tools.delete('grep')
@@ -1068,6 +1068,30 @@ test('a restricted child hides delegate_agent and the guard denies it even when 
   assert.match(guard({ agent: { id: childId }, name: 'grep' }), /不在子智能体/)
   assert.equal(guard({ agent: { id: childId }, name: 'read' }), undefined)
   assert.equal(guard({ agent: { id: childId }, name: 'web_search' }), undefined)
+
+  // A cold resume creates a fresh Agent object with the same id. The old
+  // scope's restriction is gone, so the listener must install a fresh one
+  // instead of treating the id as already covered.
+  let resumedRestriction
+  const resumedAgent = {
+    id: childId,
+    session: { header: { delegationDepth: 1 } },
+    ctx: {
+      tools: {
+        getAll() {
+          return [{ name: 'read' }, { name: 'web_search' }, { name: 'delegate_agent' }]
+        },
+        restrict(filter) {
+          resumedRestriction = filter
+          return () => {}
+        },
+      },
+    },
+  }
+  for (const listener of harness.state.listeners.get('agent/created') ?? []) {
+    await listener({ agent: resumedAgent })
+  }
+  assert.deepEqual(resumedRestriction.allow, ['read', 'web_search'])
 })
 
 test('a child at its delegation cap loses delegate_agent even with all tools', async () => {
@@ -1225,6 +1249,127 @@ test('a manager at depth 2 can still delegate to a depth-3 target', async () => 
   assert.equal(guard({ agent: { id: childId }, name: 'delegate_agent' }), undefined)
 })
 
+test('a PTC child keeps run_code while its allowlist masks the underlying bindings', async () => {
+  harness.state.tools.set('ptc_read', { name: 'ptc_read' })
+  const saved = await post(harness.state, ROUTES.agentSave, {
+    name: 'ptc-worker',
+    tools: ['ptc_read'],
+    maxDepth: 2,
+  })
+  assert.equal(saved.status, 200)
+  const tool = harness.state.tools.get('delegate_agent')
+  const childId = await tool.execute(
+    { agent: 'ptc-worker', prompt: 'x' },
+    { agent: { id: 'parent-session' }, signal: new AbortController().signal },
+  )
+
+  let restriction
+  const agent = {
+    id: childId,
+    ctx: {
+      tools: {
+        getAll() {
+          return [{ name: 'run_code' }]
+        },
+        restrict(filter) {
+          restriction = filter
+          return () => {}
+        },
+      },
+    },
+  }
+  for (const listener of harness.state.listeners.get('agent/created') ?? []) {
+    await listener({ agent })
+  }
+  assert.deepEqual(restriction.allow, ['ptc_read'])
+  const guard = harness.state.guards[0]
+  assert.equal(guard({ agent: { id: childId }, name: 'run_code' }), undefined)
+  assert.equal(guard({ agent: { id: childId }, name: 'ptc_read' }), undefined)
+  assert.match(guard({ agent: { id: childId }, name: 'grep' }), /不在子智能体/)
+  assert.match(guard({ agent: { id: childId }, name: 'delegate_agent' }), /不在子智能体|委派|深度/)
+})
+
+test('an own-layer allow entry falls back to a deny mask instead of leaving every tool visible', async () => {
+  harness.state.tools.set('read', { name: 'read' })
+  const saved = await post(harness.state, ROUTES.agentSave, {
+    name: 'own-layer-worker',
+    tools: ['read', 'structured_output'],
+    maxDepth: 2,
+  })
+  assert.equal(saved.status, 200)
+  const tool = harness.state.tools.get('delegate_agent')
+  const childId = await tool.execute(
+    { agent: 'own-layer-worker', prompt: 'x' },
+    { agent: { id: 'parent-session' }, signal: new AbortController().signal },
+  )
+
+  let restriction
+  const agent = {
+    id: childId,
+    ctx: {
+      tools: {
+        getAll() {
+          return [{ name: 'read' }, { name: 'grep' }, { name: 'delegate_agent' }, { name: 'structured_output' }]
+        },
+        restrict(filter) {
+          if (filter.allow !== undefined) throw new Error('unknown inherited tool "structured_output"')
+          restriction = filter
+          return () => {}
+        },
+      },
+    },
+  }
+  for (const listener of harness.state.listeners.get('agent/created') ?? []) {
+    await listener({ agent })
+  }
+  assert.deepEqual([...restriction.deny].sort(), ['delegate_agent', 'grep'])
+  const guard = harness.state.guards[0]
+  assert.equal(guard({ agent: { id: childId }, name: 'read' }), undefined)
+  assert.equal(guard({ agent: { id: childId }, name: 'structured_output' }), undefined)
+  assert.match(guard({ agent: { id: childId }, name: 'grep' }), /不在子智能体/)
+  assert.match(guard({ agent: { id: childId }, name: 'delegate_agent' }), /不在子智能体|委派|深度/)
+})
+
+test('the tool picker also collects tools scoped to live agent presets', async () => {
+  const originalList = harness.services.agents.list
+  const originalGetAll = harness.services.tools.getAll
+  harness.services.agents.list = () => [{ id: 'live-preset-agent' }]
+  harness.services.tools.getAll = (scope) =>
+    scope?.id === 'live-preset-agent' ? [{ name: 'preset_read' }] : [...harness.state.tools.values()]
+  try {
+    const { status, json } = await call(harness.state, ROUTES.state)
+    assert.equal(status, 200)
+    assert.ok(json.tools.includes('preset_read'), 'scoped preset tools are listed for the picker')
+    assert.ok(json.tools.includes('delegate_agent'), 'delegate_agent stays selectable')
+  } finally {
+    harness.services.agents.list = originalList
+    harness.services.tools.getAll = originalGetAll
+  }
+})
+
+test('concurrent delegations persist both child rules', async () => {
+  harness.state.tools.set('read', { name: 'read' })
+  for (const name of ['parallel-a', 'parallel-b']) {
+    const saved = await post(harness.state, ROUTES.agentSave, { name, tools: ['read'], maxDepth: 2 })
+    assert.equal(saved.status, 200)
+  }
+  const tool = harness.state.tools.get('delegate_agent')
+  const run = (agent) =>
+    tool.execute(
+      { agent, prompt: 'x' },
+      { agent: { id: 'parent-session' }, signal: new AbortController().signal },
+    )
+  const [first, second] = await Promise.all([run('parallel-a'), run('parallel-b')])
+  assert.notEqual(first, second)
+  const children = JSON.parse(
+    await readFile(path.join(root, 'dsh-home', 'agent-skill', 'children.json'), 'utf8'),
+  )
+  assert.deepEqual(children.children[first].allow, ['read'])
+  assert.deepEqual(children.children[second].allow, ['read'])
+  assert.equal(children.children[first].agentName, 'parallel-a')
+  assert.equal(children.children[second].agentName, 'parallel-b')
+})
+
 test('a legacy allow:null child adopts its definition allowlist instead of seeing all tools', async () => {
   const legacyRoot = await mkdtemp(path.join(os.tmpdir(), 'dsh-agent-skill-legacy-'))
   const previousHome = process.env.DSH_HOME
@@ -1312,16 +1457,21 @@ test('a legacy allow:null child adopts its definition allowlist instead of seein
   }
 })
 
-test('delegation defers the depth policy to the host resolver', async () => {
+test('delegation passes the configured depth through the host resolver', async () => {
   const original = harness.services.subagents.resolveMaxDepth
-  harness.services.subagents.resolveMaxDepth = () => 0
+  let configuredSeen
+  harness.services.subagents.resolveMaxDepth = (configured) => {
+    configuredSeen = configured
+    return configured
+  }
   try {
     const tool = harness.state.tools.get('delegate_agent')
     await tool.execute(
       { agent: 'forker', prompt: 'x' },
       { agent: { id: 'parent-session' }, signal: new AbortController().signal },
     )
-    assert.equal(harness.state.activation.maxDepth, 0)
+    assert.equal(configuredSeen, 1)
+    assert.equal(harness.state.activation.maxDepth, 1)
   } finally {
     harness.services.subagents.resolveMaxDepth = original
   }
