@@ -56,6 +56,7 @@ const SKILL_DELETE_ROUTE = `${ROUTE_BASE}/skills/delete`
 const SKILL_ARRANGE_ROUTE = `${ROUTE_BASE}/skills/arrange`
 
 const TOOL_NAME = 'delegate_agent'
+const RUN_CODE_NAME = 'run_code'
 const SECTION_NAME = `${PLUGIN_ID}/session-skills`
 
 const MAX_BODY_BYTES = 512 * 1024
@@ -934,31 +935,119 @@ async function collectModels(ctx, options = {}) {
   return out
 }
 
+function absorbToolNames(value, names) {
+  if (!value) return
+  if (Array.isArray(value)) {
+    for (const item of value) absorbToolNames(item, names)
+    return
+  }
+  if (typeof value === 'string') {
+    names.add(value)
+    return
+  }
+  if (typeof value === 'object' && typeof value.name === 'string') names.add(value.name)
+}
+
+/**
+ * DSH 0.3 exposes tools through `getAll(scope)`; the old `definitions` /
+ * `schemas` methods are gone. Keep those as a fallback so the plugin still
+ * works on the older host versions its engines range allows.
+ */
 function collectToolNames(ctx) {
   const tools = useService(ctx, 'tools')
   if (!tools) return []
   const names = new Set()
-  const absorb = (value) => {
-    if (!value) return
-    if (Array.isArray(value)) {
-      for (const item of value) absorb(item)
-      return
-    }
-    if (typeof value === 'string') {
-      names.add(value)
-      return
-    }
-    if (typeof value === 'object' && typeof value.name === 'string') names.add(value.name)
-  }
-  for (const attempt of [() => tools.definitions(undefined), () => tools.schemas(undefined)]) {
+  const attempts = [
+    () => (typeof tools.getAll === 'function' ? tools.getAll() : undefined),
+    () => (typeof tools.definitions === 'function' ? tools.definitions(undefined) : undefined),
+    () => (typeof tools.schemas === 'function' ? tools.schemas(undefined) : undefined),
+  ]
+  for (const attempt of attempts) {
     try {
-      absorb(attempt())
+      absorbToolNames(attempt(), names)
     } catch {
-      /* method shape differs */
+      /* method shape differs or the root is not ready yet */
     }
   }
   names.delete(TOOL_NAME)
+  names.delete(RUN_CODE_NAME)
   return [...names].sort()
+}
+
+/**
+ * Resolve the tools one child can inherit from its own scope. `getAll(agent)`
+ * is the authoritative view: an allowlist may only name tools the child's
+ * root can actually offer, or the whole restriction is rejected.
+ */
+function collectChildToolNames(tools, agent) {
+  if (!tools || typeof tools.getAll !== 'function') return { ok: false, names: new Set() }
+  try {
+    const offered = tools.getAll(agent)
+    if (!Array.isArray(offered)) return { ok: false, names: new Set() }
+    const raw = new Set()
+    absorbToolNames(offered, raw)
+    // A PTC root reports only the program entry; the underlying tool names are
+    // not visible through getAll, so do not turn that into an empty allowlist.
+    const ptcOnly = raw.size === 1 && raw.has(RUN_CODE_NAME)
+    const names = new Set([...raw].filter((name) => name !== RUN_CODE_NAME))
+    return { ok: !ptcOnly, names }
+  } catch {
+    return { ok: false, names: new Set() }
+  }
+}
+
+/**
+ * Read an agent's delegation depth the same way DSH does: the persisted
+ * session header is the monotone floor, and runtime options may deepen it.
+ */
+function agentDelegationDepth(agent) {
+  let depth = 0
+  const header = Number(agent?.session?.header?.delegationDepth)
+  if (Number.isSafeInteger(header) && header >= 0) depth = header
+  const runtime = Number(agent?.options?.subagentDepth)
+  if (Number.isSafeInteger(runtime) && runtime > depth) depth = runtime
+  return depth
+}
+
+function definitionForRule(rule, agents) {
+  if (!Array.isArray(agents)) return undefined
+  if (typeof rule?.agentId === 'string' && rule.agentId !== '') {
+    const byId = agents.find((agent) => agent?.id === rule.agentId)
+    if (byId !== undefined) return byId
+  }
+  if (typeof rule?.agentName === 'string' && rule.agentName !== '') {
+    const byName = agents.find((agent) => agent?.name === rule.agentName)
+    if (byName !== undefined) return byName
+  }
+  if (typeof rule?.label !== 'string' || rule.label === '') return undefined
+  return agents.find((agent) => agent?.name === rule.label || agent?.displayName === rule.label)
+}
+
+function childRuleRecord(rule, at = Date.now()) {
+  return {
+    allow: rule.allow === null ? null : [...rule.allow],
+    label: rule.label,
+    ...(typeof rule.agentId === 'string' ? { agentId: rule.agentId } : {}),
+    ...(typeof rule.agentName === 'string' ? { agentName: rule.agentName } : {}),
+    ...(Number.isSafeInteger(rule.depth) ? { depth: rule.depth } : {}),
+    ...(Number.isSafeInteger(rule.maxDepth) ? { maxDepth: rule.maxDepth } : {}),
+    at,
+  }
+}
+
+function parseChildRule(record) {
+  const allow =
+    record.allow === null || record.allow === undefined
+      ? null
+      : new Set((Array.isArray(record.allow) ? record.allow : []).map(String))
+  return {
+    allow,
+    label: String(record.label ?? 'subagent'),
+    ...(typeof record.agentId === 'string' && record.agentId !== '' ? { agentId: record.agentId } : {}),
+    ...(typeof record.agentName === 'string' && record.agentName !== '' ? { agentName: record.agentName } : {}),
+    ...(Number.isSafeInteger(record.depth) && record.depth >= 0 ? { depth: record.depth } : {}),
+    ...(Number.isSafeInteger(record.maxDepth) && record.maxDepth >= 0 ? { maxDepth: record.maxDepth } : {}),
+  }
 }
 
 function workspaceForCwd(workspaces, cwd) {
@@ -1127,7 +1216,16 @@ export const name = PLUGIN_ID
 export const inject = ['webServer', 'tools', 'subagents']
 
 export function apply(ctx) {
-  /** childId -> { allow: Set<string> | null, label: string } */
+  /**
+   * childId -> {
+   *   allow: Set<string> | null,
+   *   label: string,
+   *   agentId?: string,
+   *   agentName?: string,
+   *   depth?: number,
+   *   maxDepth?: number,
+   * }
+   */
   const childRules = new Map()
   /** childId -> disposer of the scope tool restriction */
   const restrictionDisposers = new Map()
@@ -1147,11 +1245,7 @@ export function apply(ctx) {
   const persistChildRule = async (childId, rule) => {
     try {
       const children = await readChildRules()
-      children[childId] = {
-        allow: rule.allow === null ? null : [...rule.allow],
-        label: rule.label,
-        at: Date.now(),
-      }
+      children[childId] = childRuleRecord(rule)
       await writeChildRules(children)
     } catch (error) {
       logWarn(`could not persist child rule: ${error instanceof Error ? error.message : String(error)}`)
@@ -1175,11 +1269,7 @@ export function apply(ctx) {
     const children = await readChildRules()
     for (const [childId, record] of Object.entries(children)) {
       if (typeof childId !== 'string' || childId === '' || record === null || typeof record !== 'object') continue
-      const allow =
-        record.allow === null || record.allow === undefined
-          ? null
-          : new Set((Array.isArray(record.allow) ? record.allow : []).map(String))
-      childRules.set(childId, { allow, label: String(record.label ?? 'subagent') })
+      childRules.set(childId, parseChildRule(record))
     }
   }
 
@@ -1857,17 +1947,97 @@ export function apply(ctx) {
 
   /* ------------------------------------------------------ tool restriction */
 
+  /**
+   * Legacy child rules stored `allow: null` for "all tools", before an agent's
+   * tool list could change. Once the matching definition has a real allowlist,
+   * treat that old wildcard as the definition's list; otherwise an old worker
+   * session would keep seeing every tool even after its definition was locked
+   * down. New rules carry `agentId`, so this migration never overrides an
+   * explicit snapshot.
+   */
+  const effectiveChildAllow = (rule) => {
+    if (rule.allow !== null) return rule.allow
+    if (rule.agentId !== undefined) return null
+    const definition = definitionForRule(rule, currentAgents)
+    if (definition && Array.isArray(definition.tools) && definition.tools.length > 0) {
+      return new Set(definition.tools)
+    }
+    return null
+  }
+
+  /**
+   * DSH's `maxDepth` is an absolute tree-depth cap per spawned target: a child
+   * at depth d may start a target only when d + 1 <= target.maxDepth. It is
+   * NOT a cap on the current child's own definition (a manager at depth 2 with
+   * maxDepth 2 may still start a worker whose maxDepth is 3). Ask whether any
+   * current definition can be started from this depth; if none can, the
+   * delegation tool has nothing it could do here and disappears. This mirrors
+   * the host depth rule instead of guessing from the caller's own cap.
+   */
+  const canChildDelegate = (rule, agent) => {
+    const depth = Math.max(agentDelegationDepth(agent), Number.isSafeInteger(rule?.depth) ? rule.depth : 0)
+    const targets = Array.isArray(currentAgents) ? currentAgents : []
+    if (targets.length === 0) return true
+    const subagents = useService(ctx, 'subagents')
+    for (const definition of targets) {
+      const configured = definition?.maxDepth ?? 1
+      const resolved =
+        typeof subagents?.resolveMaxDepth === 'function'
+          ? subagents.resolveMaxDepth(configured)
+          : configured
+      if (typeof resolved !== 'number' || !Number.isSafeInteger(resolved)) return true
+      if (depth + 1 <= resolved) return true
+    }
+    return false
+  }
+
   const applyChildRestriction = (agent, rule) => {
-    if (rule.allow === null || rule.allow.size === 0) return
     const id = agent?.id ?? agent?.session?.id
     if (typeof id === 'string' && restrictionDisposers.has(id)) return
+    let tools
     try {
-      const tools = agent?.ctx?.get?.('tools', false) ?? agent?.ctx?.tools
-      if (!tools || typeof tools.restrict !== 'function') return
-      const known = new Set(collectToolNames(ctx))
-      const allow = [...rule.allow].filter((name) => known.has(name) || name === TOOL_NAME)
-      if (allow.length === 0) return
-      const dispose = agent.ctx.effect(() => tools.restrict({ allow }))
+      // `ctx.tools` is the traceable, scope-bound accessor; `ctx.get('tools')`
+      // is only a fallback for stubs/older hosts.
+      tools = agent?.ctx?.tools ?? agent?.ctx?.get?.('tools', false)
+    } catch {
+      tools = undefined
+    }
+    if (!tools || typeof tools.restrict !== 'function') return
+
+    const canDelegate = canChildDelegate(rule, agent)
+    const allow = effectiveChildAllow(rule)
+    const offered = collectChildToolNames(tools, agent)
+    // Per-Agent providers (Web, Plan, Office, …) may not have added their
+    // names to this brand-new child yet, while their registrations are already
+    // in the unscoped view. Validate an allow entry against both views so a
+    // restricted worker keeps e.g. web_search/web_fetch instead of losing
+    // them at agent/created time.
+    const known = new Set(collectToolNames(ctx))
+    if (offered.ok) for (const name of offered.names) known.add(name)
+    let filter
+    if (allow === null) {
+      if (canDelegate) return
+      filter = { deny: [TOOL_NAME] }
+    } else {
+      const allowed = []
+      for (const name of allow) {
+        if (name === TOOL_NAME || name === RUN_CODE_NAME) continue
+        // An allow entry that no registration can offer makes DSH reject the
+        // entire restriction; ignore stale selections and keep the mask.
+        if (!known.has(name)) continue
+        allowed.push(name)
+      }
+      if (canDelegate && allow.has(TOOL_NAME)) {
+        if (!offered.ok || offered.names.has(TOOL_NAME)) allowed.push(TOOL_NAME)
+      }
+      allowed.sort()
+      filter = { allow: allowed }
+    }
+
+    try {
+      // `restrict` registers its disposer on the child's own scope (the
+      // traceable tools proxy rebinds `ctx` to agent.ctx).
+      const dispose = tools.restrict(filter)
       if (typeof dispose === 'function' && typeof id === 'string') restrictionDisposers.set(id, dispose)
     } catch (error) {
       logWarn(`tool restriction failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -1898,10 +2068,21 @@ export function apply(ctx) {
           if (key === undefined) return undefined
           const rule = childRules.get(key)
           if (rule === undefined) return undefined
-          if (rule.allow === null) return undefined
           const name = typeof exec?.name === 'string' ? exec.name : exec?.schema?.name
-          if (name === undefined || name === TOOL_NAME) return undefined
-          if (rule.allow.has(name)) return undefined
+          if (name === undefined) return undefined
+          const allow = effectiveChildAllow(rule)
+          const canDelegate = canChildDelegate(rule, agent)
+          if (name === TOOL_NAME) {
+            if (!canDelegate) {
+              return `子智能体「${rule.label}」已到委派深度上限，不能再派生子智能体。`
+            }
+            if (allow !== null && !allow.has(TOOL_NAME)) {
+              return `工具 ${name} 不在子智能体「${rule.label}」的允许清单中。按清单内的工具完成任务，或在回复里说明缺什么。`
+            }
+            return undefined
+          }
+          if (allow === null) return undefined
+          if (allow.has(name)) return undefined
           return `工具 ${name} 不在子智能体「${rule.label}」的允许清单中。按清单内的工具完成任务，或在回复里说明缺什么。`
         }),
       )
@@ -2012,7 +2193,20 @@ export function apply(ctx) {
 
     const label = definition.displayName || definition.name
     const allow = definition.tools === null || definition.tools === undefined ? null : new Set(definition.tools)
-    const rule = { allow, label }
+    const resolvedDepth =
+      typeof subagents.resolveMaxDepth === 'function'
+        ? subagents.resolveMaxDepth(definition.maxDepth ?? 1)
+        : (definition.maxDepth ?? 1)
+    const rule = {
+      allow,
+      label,
+      agentId: definition.id,
+      agentName: definition.name,
+      depth: agentDelegationDepth(parent) + 1,
+      ...(typeof resolvedDepth === 'number' && Number.isSafeInteger(resolvedDepth)
+        ? { maxDepth: resolvedDepth }
+        : {}),
+    }
     // Reserve the child identity and register its rule BEFORE the activation:
     // `agent/created` listeners are awaited before creation resolves, so a rule
     // written after `startActivation` returns would never reach the child's
@@ -2021,11 +2215,6 @@ export function apply(ctx) {
     const childId = randomUUID()
     childRules.set(childId, rule)
     await persistChildRule(childId, rule)
-
-    const resolvedDepth =
-      typeof subagents.resolveMaxDepth === 'function'
-        ? subagents.resolveMaxDepth(definition.maxDepth ?? 1)
-        : (definition.maxDepth ?? 1)
 
     let activation
     try {
@@ -2055,7 +2244,7 @@ export function apply(ctx) {
       try {
         const children = await readChildRules()
         delete children[childId]
-        children[activation.childId] = { allow: allow === null ? null : [...allow], label, at: Date.now() }
+        children[activation.childId] = childRuleRecord(rule)
         await writeChildRules(children)
       } catch {
         /* the in-memory rule still covers this process */

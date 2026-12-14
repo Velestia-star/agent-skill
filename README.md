@@ -45,7 +45,7 @@ Open **Agent & Skill** in the left sidebar, then **New** under *Subagents*:
 | Launch mode | `spawn` starts an empty conversation (cheapest, task must stand alone). `fork` seeds the child with the parent's finished turns (continues this conversation). |
 | Provider / model | Optional override. Leave both empty to inherit the calling session's route. |
 | Reasoning effort | Optional; the list comes from the model's own capability metadata. |
-| Tool allowlist | All tools by default. A checked list hides everything else from the child model and denies it at execution. |
+| Tool allowlist | All tools by default. A checked list is exact: it hides every other tool from the child model and denies them at execution. `delegate_agent` is never added implicitly to a restricted list, so a worker whose list excludes it cannot self-delegate. |
 | Skills | Selected skills are attached: their full instruction bodies are prepended to the child prompt before it starts. |
 | Extra instructions | Optional working habits for this subagent. |
 
@@ -146,8 +146,9 @@ Honest limits:
 
 - A `spawn` child does not see this conversation; write the prompt so it stands alone. Use `fork` when the child must build on the finished turns.
 - The tool enum refreshes after every save, so a newly created subagent is callable immediately without a restart. The plugin's own JavaScript changes still need a Harness restart.
-- The child's tool allowlist is enforced twice: a `ctx.tools.restrict` scoped to the child (the model stops seeing the tools) and a `ctx.tools.guard` denial at execution. The rule is reserved and persisted **before** activation and kept after the activation settles, so a resumed child keeps the same allowlist.
-- The launch depth passed to `ctx.subagents` is resolved through `subagents.resolveMaxDepth(...)`, so a profile that disables delegation still wins over a definition's own limit.
+- The child's tool allowlist is read from DSH's current `tools.getAll(agent)` / `tools.restrict` API and enforced twice: the allowlist is scoped to the child (the model stops seeing every other tool) and a `ctx.tools.guard` denies out-of-list calls at execution. The rule is reserved and persisted **before** activation and kept after it settles, so a resumed child keeps the same allowlist. Legacy `allow: null` child records adopt their definition's allowlist once the definition has one.
+- `delegate_agent` is visible to a child only when the child's allowlist is unrestricted, or when the list explicitly includes it, **and** some configured agent can still be spawned at the child's next depth. Otherwise it is hidden by `restrict` and denied by the guard, so "no self-delegation" is a runtime boundary rather than a prompt. A restricted worker's allowlist never contains `delegate_agent` implicitly.
+- The launch depth passed to `ctx.subagents` is resolved through `subagents.resolveMaxDepth(...)`, so a profile that disables delegation still wins over a definition's own limit. `maxDepth` is an absolute tree-depth cap on the spawned target (the root is depth 0); the visibility check mirrors the same per-target rule, so a manager at depth 2 can still start a depth-3 worker.
 - Skill bodies are injected as prompt text, capped at 24 000 characters per delegation (shared across the attached skills); a huge body is truncated with a marker.
 - A `SKILL.md` is limited to 48 KiB and each frontmatter field to 4 000 bytes; the editor counts bytes and the Host rejects an over-limit body instead of writing a skill the provider would silently skip.
 - Conversation-scoped skills are prompt sections, not catalog entries: the model receives the instructions but does not see a `skill` tool entry for them. Project and global skills are discovered normally.

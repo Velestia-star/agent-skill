@@ -68,6 +68,9 @@ function makeHarness({ workspaces = [], sessions = [], liveAgents = [] } = {}) {
         state.guards.push(guard)
         return () => {}
       },
+      getAll() {
+        return [...state.tools.values()]
+      },
       definitions() {
         return [...state.tools.values()]
       },
@@ -1003,6 +1006,310 @@ test('a child allowlist is registered before activation and survives the activat
   })
   assert.equal(reset.status, 200)
   assert.equal(reset.json.agent.tools, null)
+})
+
+test('the state route and current getAll tool shape drive the allowlist picker', async () => {
+  harness.state.tools.set('read', { name: 'read' })
+  harness.state.tools.set('grep', { name: 'grep' })
+  try {
+    const { status, json } = await call(harness.state, ROUTES.state)
+    assert.equal(status, 200)
+    assert.ok(json.tools.includes('read'), 'read should be listed by getAll()')
+    assert.ok(json.tools.includes('grep'), 'grep should be listed by getAll()')
+    assert.ok(json.tools.includes('delegate_agent') === false, 'delegate_agent stays out of the picker')
+  } finally {
+    harness.state.tools.delete('read')
+    harness.state.tools.delete('grep')
+  }
+})
+
+test('a restricted child hides delegate_agent and the guard denies it even when depth permits', async () => {
+  harness.state.tools.set('read', { name: 'read' })
+  harness.state.tools.set('web_search', { name: 'web_search' })
+  const saved = await post(harness.state, ROUTES.agentSave, {
+    name: 'locked-worker',
+    tools: ['read', 'web_search'],
+    maxDepth: 2,
+  })
+  assert.equal(saved.status, 200)
+
+  const tool = harness.state.tools.get('delegate_agent')
+  const childId = await tool.execute(
+    { agent: 'locked-worker', prompt: 'x' },
+    { agent: { id: 'parent-session' }, signal: new AbortController().signal },
+  )
+  const children = JSON.parse(
+    await readFile(path.join(root, 'dsh-home', 'agent-skill', 'children.json'), 'utf8'),
+  )
+  assert.equal(children.children[childId].depth, 1)
+  assert.equal(children.children[childId].maxDepth, 2)
+  assert.equal(children.children[childId].agentName, 'locked-worker')
+
+  let restriction
+  const agentCtx = {
+    tools: {
+      getAll(scope) {
+        assert.equal(scope.id, childId)
+        return [{ name: 'read' }, { name: 'grep' }, { name: 'delegate_agent' }]
+      },
+      restrict(filter) {
+        restriction = filter
+        return () => {}
+      },
+    },
+  }
+  for (const listener of harness.state.listeners.get('agent/created') ?? []) {
+    await listener({ agent: { id: childId, ctx: agentCtx } })
+  }
+  assert.deepEqual(restriction.allow, ['read', 'web_search'])
+
+  const guard = harness.state.guards[0]
+  assert.match(guard({ agent: { id: childId }, name: 'delegate_agent' }), /不在子智能体|委派|深度/)
+  assert.match(guard({ agent: { id: childId }, name: 'grep' }), /不在子智能体/)
+  assert.equal(guard({ agent: { id: childId }, name: 'read' }), undefined)
+  assert.equal(guard({ agent: { id: childId }, name: 'web_search' }), undefined)
+})
+
+test('a child at its delegation cap loses delegate_agent even with all tools', async () => {
+  const saved = await post(harness.state, ROUTES.agentSave, { name: 'capped-manager', maxDepth: 2 })
+  assert.equal(saved.status, 200)
+  const tool = harness.state.tools.get('delegate_agent')
+  const childId = await tool.execute(
+    { agent: 'capped-manager', prompt: 'x' },
+    {
+      agent: { id: 'parent-session', session: { header: { delegationDepth: 1 } } },
+      signal: new AbortController().signal,
+    },
+  )
+  assert.equal(harness.state.activation.maxDepth, 2)
+
+  let restriction
+  const agent = {
+    id: childId,
+    session: { header: { delegationDepth: 2 } },
+    ctx: {
+      tools: {
+        getAll() {
+          return [{ name: 'read' }, { name: 'delegate_agent' }]
+        },
+        restrict(filter) {
+          restriction = filter
+          return () => {}
+        },
+      },
+    },
+  }
+  for (const listener of harness.state.listeners.get('agent/created') ?? []) {
+    await listener({ agent })
+  }
+  assert.deepEqual(restriction.deny, ['delegate_agent'])
+  const guard = harness.state.guards[0]
+  assert.match(guard({ agent: { id: childId }, name: 'delegate_agent' }), /深度|委派/)
+  assert.equal(guard({ agent: { id: childId }, name: 'read' }), undefined)
+})
+
+test('a child with depth budget keeps delegate_agent when its definition is all-tools', async () => {
+  const saved = await post(harness.state, ROUTES.agentSave, { name: 'budget-manager', maxDepth: 2 })
+  assert.equal(saved.status, 200)
+  const tool = harness.state.tools.get('delegate_agent')
+  const childId = await tool.execute(
+    { agent: 'budget-manager', prompt: 'x' },
+    { agent: { id: 'parent-session' }, signal: new AbortController().signal },
+  )
+
+  let restricted = false
+  const agent = {
+    id: childId,
+    ctx: {
+      tools: {
+        getAll() {
+          return [{ name: 'read' }, { name: 'delegate_agent' }]
+        },
+        restrict() {
+          restricted = true
+          return () => {}
+        },
+      },
+    },
+  }
+  for (const listener of harness.state.listeners.get('agent/created') ?? []) {
+    await listener({ agent })
+  }
+  assert.equal(restricted, false, 'an all-tools child under its cap needs no visibility mask')
+  const guard = harness.state.guards[0]
+  assert.equal(guard({ agent: { id: childId }, name: 'delegate_agent' }), undefined)
+  assert.equal(guard({ agent: { id: childId }, name: 'read' }), undefined)
+})
+
+test('a restricted child may delegate only when delegate_agent is explicitly in its allowlist', async () => {
+  const saved = await post(harness.state, ROUTES.agentSave, {
+    name: 'delegating-manager',
+    tools: ['read', 'delegate_agent'],
+    maxDepth: 2,
+  })
+  assert.equal(saved.status, 200)
+  const tool = harness.state.tools.get('delegate_agent')
+  const childId = await tool.execute(
+    { agent: 'delegating-manager', prompt: 'x' },
+    { agent: { id: 'parent-session' }, signal: new AbortController().signal },
+  )
+
+  let restriction
+  const agent = {
+    id: childId,
+    ctx: {
+      tools: {
+        getAll() {
+          return [{ name: 'read' }, { name: 'grep' }, { name: 'delegate_agent' }]
+        },
+        restrict(filter) {
+          restriction = filter
+          return () => {}
+        },
+      },
+    },
+  }
+  for (const listener of harness.state.listeners.get('agent/created') ?? []) {
+    await listener({ agent })
+  }
+  assert.deepEqual(restriction.allow, ['delegate_agent', 'read'])
+  const guard = harness.state.guards[0]
+  assert.equal(guard({ agent: { id: childId }, name: 'delegate_agent' }), undefined)
+  assert.match(guard({ agent: { id: childId }, name: 'grep' }), /不在子智能体/)
+})
+
+test('a manager at depth 2 can still delegate to a depth-3 target', async () => {
+  const target = await post(harness.state, ROUTES.agentSave, {
+    name: 'deep-worker',
+    tools: ['read'],
+    maxDepth: 3,
+  })
+  assert.equal(target.status, 200)
+  const manager = await post(harness.state, ROUTES.agentSave, {
+    name: 'depth-two-manager',
+    maxDepth: 2,
+  })
+  assert.equal(manager.status, 200)
+
+  const tool = harness.state.tools.get('delegate_agent')
+  const childId = await tool.execute(
+    { agent: 'depth-two-manager', prompt: 'x' },
+    {
+      agent: { id: 'parent-at-depth-1', session: { header: { delegationDepth: 1 } } },
+      signal: new AbortController().signal,
+    },
+  )
+  assert.equal(harness.state.activation.maxDepth, 2)
+
+  let restricted = false
+  const agent = {
+    id: childId,
+    session: { header: { delegationDepth: 2 } },
+    ctx: {
+      tools: {
+        getAll() {
+          return [{ name: 'read' }, { name: 'delegate_agent' }]
+        },
+        restrict() {
+          restricted = true
+          return () => {}
+        },
+      },
+    },
+  }
+  for (const listener of harness.state.listeners.get('agent/created') ?? []) {
+    await listener({ agent })
+  }
+  assert.equal(restricted, false, 'a depth-3 worker target remains startable from depth 2')
+  const guard = harness.state.guards[0]
+  assert.equal(guard({ agent: { id: childId }, name: 'delegate_agent' }), undefined)
+})
+
+test('a legacy allow:null child adopts its definition allowlist instead of seeing all tools', async () => {
+  const legacyRoot = await mkdtemp(path.join(os.tmpdir(), 'dsh-agent-skill-legacy-'))
+  const previousHome = process.env.DSH_HOME
+  const previousAgentsHome = process.env.DSH_AGENTS_HOME
+  let legacy
+  try {
+    process.env.DSH_HOME = path.join(legacyRoot, 'dsh-home')
+    process.env.DSH_AGENTS_HOME = path.join(legacyRoot, 'agents-home')
+    const storeDir = path.join(legacyRoot, 'dsh-home', 'agent-skill')
+    await mkdir(storeDir, { recursive: true })
+    await writeFile(
+      path.join(storeDir, 'agents.json'),
+      JSON.stringify({
+        version: 1,
+        agents: [
+          {
+            id: 'agent_legacy_worker',
+            name: 'worker',
+            displayName: '执行体',
+            description: '',
+            systemPrompt: '',
+            mode: 'spawn',
+            maxDepth: 3,
+            tools: ['read'],
+            skills: [],
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+        rank: ['agent_legacy_worker'],
+      }),
+    )
+    await writeFile(
+      path.join(storeDir, 'children.json'),
+      JSON.stringify({
+        version: 1,
+        children: {
+          'legacy-child-1': { allow: null, label: '执行体', at: 1 },
+        },
+      }),
+    )
+    legacy = makeHarness()
+    plugin.apply(legacy.ctx)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    let restriction
+    const agent = {
+      id: 'legacy-child-1',
+      session: { header: { delegationDepth: 2 } },
+      ctx: {
+        tools: {
+          getAll() {
+            return [{ name: 'read' }, { name: 'grep' }, { name: 'delegate_agent' }]
+          },
+          restrict(filter) {
+            restriction = filter
+            return () => {}
+          },
+        },
+      },
+    }
+    for (const listener of legacy.state.listeners.get('agent/created') ?? []) {
+      await listener({ agent })
+    }
+    assert.deepEqual(restriction.allow, ['read'])
+    const guard = legacy.state.guards[0]
+    assert.match(
+      guard({ agent: { id: 'legacy-child-1', session: { header: { delegationDepth: 2 } } }, name: 'delegate_agent' }),
+      /不在子智能体|委派|深度/,
+    )
+    assert.equal(guard({ agent: { id: 'legacy-child-1' }, name: 'read' }), undefined)
+  } finally {
+    for (const dispose of legacy?.state.effects ?? []) {
+      try {
+        dispose()
+      } catch {
+        /* ignore */
+      }
+    }
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    if (previousAgentsHome === undefined) delete process.env.DSH_AGENTS_HOME
+    else process.env.DSH_AGENTS_HOME = previousAgentsHome
+    await rm(legacyRoot, { recursive: true, force: true })
+  }
 })
 
 test('delegation defers the depth policy to the host resolver', async () => {
