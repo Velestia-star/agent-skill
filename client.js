@@ -13,9 +13,13 @@ window.__ModuleLoader__.load({
     const API_AGENT_SAVE = '/api/dsh-agent-skill/agents/save'
     const API_AGENT_DELETE = '/api/dsh-agent-skill/agents/delete'
     const API_AGENT_ARRANGE = '/api/dsh-agent-skill/agents/arrange'
-    const API_SKILL_SAVE = '/api/dsh-agent-skill/skills/save'
-    const API_SKILL_DELETE = '/api/dsh-agent-skill/skills/delete'
-    const API_SKILL_ARRANGE = '/api/dsh-agent-skill/skills/arrange'
+const API_SKILL_SAVE = '/api/dsh-agent-skill/skills/save'
+const API_SKILL_DELETE = '/api/dsh-agent-skill/skills/delete'
+const API_SKILL_ARRANGE = '/api/dsh-agent-skill/skills/arrange'
+const API_WORKFLOW_SAVE = '/api/dsh-agent-skill/workflows/save'
+const API_WORKFLOW_ACTIVATE = '/api/dsh-agent-skill/workflows/activate'
+const API_WORKFLOW_DELETE = '/api/dsh-agent-skill/workflows/delete'
+const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
     /** Set in apply(); SessionTarget is a SessionId or a subagent address. */
     let teamOpenSession = null
     /**
@@ -198,8 +202,49 @@ window.__ModuleLoader__.load({
       'skill.workspace.managed': '托管存储（仅选定对话可见）',
       'skill.scope.globalBadge': '全局',
       'skill.scope.projectBadge': '项目',
+      'skill.scope.workflowBadge': '工作流',
       'skill.source.managed': '托管',
       'skill.source.filesystem': '文件',
+      'skill.source.workflow': '独立副本',
+      'skill.field.scope.workflow': '当前工作流',
+      'skill.field.scope.workflowHint': '只属于当前工作流；复制到其他工作流会生成独立 SKILL.md 副本，不会写入全局/项目目录。',
+      'skill.workflow.managed': '当前工作流技能目录',
+      'skill.workflow.targetHint': '写入当前工作流的技能目录，仅当前工作流可用',
+
+      'workflow.title': '工作流总览',
+      'workflow.hint': '切换后，对话里的子智能体和技能都只使用当前工作流',
+      'workflow.new': '新建工作流',
+      'workflow.edit': '编辑工作流',
+      'workflow.delete': '删除工作流',
+      'workflow.active': '当前',
+      'workflow.agents': '{n} 个子智能体',
+      'workflow.skills': '{n} 个技能',
+      'workflow.name': '工作流名称',
+      'workflow.namePlaceholder': '例如：视频制作、后端开发',
+      'workflow.description': '说明',
+      'workflow.descriptionPlaceholder': '可选：这个工作流适合做什么',
+      'workflow.newTitle': '新建工作流',
+      'workflow.editTitle': '编辑工作流',
+      'workflow.deleteTitle': '删除工作流',
+      'workflow.deleteConfirm': '删除工作流「{name}」？它里面的子智能体和独立技能副本会一起删除，其他工作流不受影响。',
+      'workflow.deleteConfirmLabel': '删除工作流',
+      'workflow.copyTitle': '复制到其他工作流',
+      'workflow.copyAgent': '复制子智能体「{name}」',
+      'workflow.copySkill': '复制技能「{name}」',
+      'workflow.copyTarget': '选择目标工作流',
+      'workflow.copyHintAgent': '复制一份独立定义；引用的技能不会自动复制，目标工作流缺少的技能会在卡片上告警。',
+      'workflow.copyHintSkill': '在目标工作流创建一份独立 SKILL.md 副本；同名时自动追加 -2、-3。',
+      'workflow.copyEmpty': '还没有其他工作流。先新建一个工作流，再复制。',
+      'workflow.copied': '已复制「{name}」到「{target}」',
+      'workflow.saved': '工作流已保存',
+      'workflow.deleted': '工作流已删除',
+      'workflow.copyFailed': '复制失败',
+      'workflow.errorName': '工作流名称不能为空。',
+      'workflow.errorDuplicate': '已有同名工作流。',
+      'workflow.errorLast': '至少要保留一个工作流。',
+      'workflow.errorDefault': '默认工作流不能删除。',
+      'workflow.errorNotFound': '工作流不存在，刷新后重试。',
+      'workflow.errorCopySame': '不能复制到源工作流。',
 
       'action.new': '新建',
       'action.save': '保存',
@@ -207,6 +252,7 @@ window.__ModuleLoader__.load({
       'action.cancel': '取消',
       'action.edit': '编辑',
       'action.delete': '删除',
+      'action.copy': '复制到其他工作流',
       'action.confirm': '确认删除',
       'action.expand': '展开',
       'action.collapse': '收起',
@@ -234,6 +280,16 @@ window.__ModuleLoader__.load({
       'error.invalid-delete-target': '删除目标不是技能文件。',
       'error.invalid-arrangement': '顺序数据不对，刷新后重试。',
       'error.arrange-failed': '排序保存失败。',
+      'error.workflow-name-required': '工作流名称不能为空。',
+      'error.workflow-name-taken': '已有同名工作流。',
+      'error.workflow-not-found': '工作流不存在，刷新后重试。',
+      'error.workflow-required': '请选择工作流。',
+      'error.default-workflow-immutable': '默认工作流不能删除。',
+      'error.last-workflow': '至少要保留一个工作流。',
+      'error.copy-same-workflow': '不能复制到同一个工作流。',
+      'error.copy-kind-required': '复制类型不对。',
+      'error.agent-not-found': '源工作流里找不到这个子智能体。',
+      'error.skill-not-found': '源工作流里找不到这个技能。',
       'toast.savedAgent': '子智能体已保存',
       'toast.deletedAgent': '子智能体已删除',
       'toast.savedSkill': '技能已保存',
@@ -379,8 +435,49 @@ window.__ModuleLoader__.load({
       'skill.workspace.managed': 'Managed store (only the selected conversations)',
       'skill.scope.globalBadge': 'global',
       'skill.scope.projectBadge': 'project',
+      'skill.scope.workflowBadge': 'workflow',
       'skill.source.managed': 'managed',
       'skill.source.filesystem': 'file',
+      'skill.source.workflow': 'independent copy',
+      'skill.field.scope.workflow': 'Current workflow',
+      'skill.field.scope.workflowHint': 'Belongs only to the current workflow; copying to another workflow creates an independent SKILL.md copy and never writes global/project folders.',
+      'skill.workflow.managed': 'current workflow skill folder',
+      'skill.workflow.targetHint': 'Written to this workflow\'s skill folder and available only here',
+
+      'workflow.title': 'Workflows',
+      'workflow.hint': 'Switching changes the subagents and skills available in conversations to this workflow',
+      'workflow.new': 'New workflow',
+      'workflow.edit': 'Edit workflow',
+      'workflow.delete': 'Delete workflow',
+      'workflow.active': 'Current',
+      'workflow.agents': '{n} subagents',
+      'workflow.skills': '{n} skills',
+      'workflow.name': 'Workflow name',
+      'workflow.namePlaceholder': 'e.g. Video production, Backend',
+      'workflow.description': 'Description',
+      'workflow.descriptionPlaceholder': 'Optional: what this workflow is for',
+      'workflow.newTitle': 'New workflow',
+      'workflow.editTitle': 'Edit workflow',
+      'workflow.deleteTitle': 'Delete workflow',
+      'workflow.deleteConfirm': 'Delete workflow "{name}"? Its subagents and independent skill copies are removed with it; other workflows are untouched.',
+      'workflow.deleteConfirmLabel': 'Delete workflow',
+      'workflow.copyTitle': 'Copy to another workflow',
+      'workflow.copyAgent': 'Copy subagent "{name}"',
+      'workflow.copySkill': 'Copy skill "{name}"',
+      'workflow.copyTarget': 'Choose a target workflow',
+      'workflow.copyHintAgent': 'Copies an independent definition; referenced skills are not copied, and missing skills show a warning on the card.',
+      'workflow.copyHintSkill': 'Creates an independent SKILL.md copy in the target workflow; name clashes get -2, -3.',
+      'workflow.copyEmpty': 'No other workflow yet. Create one first, then copy.',
+      'workflow.copied': 'Copied "{name}" to "{target}"',
+      'workflow.saved': 'Workflow saved',
+      'workflow.deleted': 'Workflow deleted',
+      'workflow.copyFailed': 'Copy failed',
+      'workflow.errorName': 'Workflow name is required.',
+      'workflow.errorDuplicate': 'A workflow with that name already exists.',
+      'workflow.errorLast': 'Keep at least one workflow.',
+      'workflow.errorDefault': 'The default workflow cannot be deleted.',
+      'workflow.errorNotFound': 'Workflow not found; refresh and retry.',
+      'workflow.errorCopySame': 'Cannot copy into the source workflow.',
 
       'action.new': 'New',
       'action.save': 'Save',
@@ -388,6 +485,7 @@ window.__ModuleLoader__.load({
       'action.cancel': 'Cancel',
       'action.edit': 'Edit',
       'action.delete': 'Delete',
+      'action.copy': 'Copy to another workflow',
       'action.confirm': 'Confirm delete',
       'action.expand': 'Expand',
       'action.collapse': 'Collapse',
@@ -415,6 +513,16 @@ window.__ModuleLoader__.load({
       'error.invalid-delete-target': 'The delete target is not a skill file.',
       'error.invalid-arrangement': 'The arrangement payload was rejected; refresh and retry.',
       'error.arrange-failed': 'Could not save the new arrangement.',
+      'error.workflow-name-required': 'Workflow name is required.',
+      'error.workflow-name-taken': 'A workflow with that name already exists.',
+      'error.workflow-not-found': 'Workflow not found; refresh and retry.',
+      'error.workflow-required': 'Choose a workflow.',
+      'error.default-workflow-immutable': 'The default workflow cannot be deleted.',
+      'error.last-workflow': 'Keep at least one workflow.',
+      'error.copy-same-workflow': 'Cannot copy into the same workflow.',
+      'error.copy-kind-required': 'Unknown copy kind.',
+      'error.agent-not-found': 'The source workflow has no such subagent.',
+      'error.skill-not-found': 'The source workflow has no such skill.',
       'toast.savedAgent': 'Subagent saved',
       'toast.deletedAgent': 'Subagent deleted',
       'toast.savedSkill': 'Skill saved',
@@ -1936,19 +2044,23 @@ window.__ModuleLoader__.load({
       return rows
     }
 
-    function skillDraftOf(skill, workspaces) {
+    function skillDraftOf(skill, data) {
+      const workspaces = data?.workspaces || []
+      const workflowOnly = data?.activeWorkflow?.isDefault === false
       if (!skill) {
         const draft = emptySkillDraft()
         draft.workspaces = workspaceValueOf(undefined, workspaces)
+        draft.scope = workflowOnly ? 'workflow' : 'global'
         return draft
       }
+      const local = skill.source === 'workflow' || skill.scope === 'workflow'
       return {
         originalName: skill.name,
         name: skill.name,
         description: skill.description ?? '',
         whenToUse: skill.whenToUse ?? '',
         content: skill.content ?? '',
-        scope: skill.scope === 'global' ? 'global' : 'project',
+        scope: local ? 'workflow' : skill.scope === 'global' ? 'global' : 'project',
         workspaces: workspaceValueOf(skill, workspaces),
       }
     }
@@ -2086,6 +2198,7 @@ window.__ModuleLoader__.load({
     function SkillEditor(props) {
       const { data, draft, onChange, onSave, onCancel, busy, error } = props
       const set = (patch) => onChange({ ...draft, ...patch })
+      const workflowOnly = draft.scope === 'workflow' || data?.activeWorkflow?.isDefault === false
 
       const setScope = (scope) => {
         if (scope === draft.scope) return
@@ -2103,6 +2216,10 @@ window.__ModuleLoader__.load({
 
       const targets = useMemo(() => {
         const name = draft.name.trim() || '<name>'
+        if (draft.scope === 'workflow') {
+          const root = data.paths?.workflowSkills || data.paths?.workflow || '~/.dsh/agent-skill/workflows'
+          return [`${root}/${name}/SKILL.md`]
+        }
         if (draft.scope === 'global') {
           const root = data.paths?.globalSkills || '~/.dsh/skills'
           return [`${root}/${name}/SKILL.md`]
@@ -2153,18 +2270,23 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'asa-form-section' },
-          h(Field, { label: t('skill.field.scope') },
-            h(Segmented, {
-              label: t('skill.field.scope'),
-              value: draft.scope,
-              onChange: setScope,
-              options: [
-                { value: 'global', label: t('skill.field.scope.global'), hint: t('skill.field.scope.globalHint') },
-                { value: 'project', label: t('skill.field.scope.project'), hint: t('skill.field.scope.projectHint') },
-              ],
-            }),
-          ),
-          draft.scope === 'project'
+          workflowOnly
+            ? h(Field, { label: t('skill.field.scope') },
+                h('div', { className: 'asa-dim' }, t('skill.field.scope.workflow')),
+                h('div', { className: 'asa-dim' }, t('skill.field.scope.workflowHint')),
+              )
+            : h(Field, { label: t('skill.field.scope') },
+                h(Segmented, {
+                  label: t('skill.field.scope'),
+                  value: draft.scope,
+                  onChange: setScope,
+                  options: [
+                    { value: 'global', label: t('skill.field.scope.global'), hint: t('skill.field.scope.globalHint') },
+                    { value: 'project', label: t('skill.field.scope.project'), hint: t('skill.field.scope.projectHint') },
+                  ],
+                }),
+              ),
+          !workflowOnly && draft.scope === 'project'
             ? h(Field, { label: t('skill.field.workspaces'), hint: t('skill.field.workspacesHint') },
                 h(WorkspacePicker, {
                   data,
@@ -2173,7 +2295,10 @@ window.__ModuleLoader__.load({
                 }),
               )
             : null,
-          h(Field, { label: t('skill.workspace.target') },
+          h(Field, {
+            label: t('skill.workspace.target'),
+            hint: draft.scope === 'workflow' ? t('skill.workflow.targetHint') : undefined,
+          },
             h(
               'div',
               { className: 'asa-targets' },
@@ -2240,8 +2365,244 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function ModalShell(props) {
+      const { title, hint, onClose, children, wide } = props
+      return h(
+        'div',
+        {
+          className: 'asa-modal-backdrop',
+          role: 'presentation',
+          onClick: (event) => {
+            if (event.target === event.currentTarget) onClose?.()
+          },
+        },
+        h(
+          'div',
+          {
+            className: classNames('asa-modal', wide === true ? 'asa-modal-wide' : ''),
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-label': title,
+          },
+          h(
+            'div',
+            { className: 'asa-modal-head' },
+            h('div', { className: 'asa-modal-title' }, title),
+            h(IconButton, { iconName: 'close', label: t('action.cancel'), onClick: onClose }),
+          ),
+          hint ? h('div', { className: 'asa-modal-hint' }, hint) : null,
+          h('div', { className: 'asa-modal-body' }, children),
+        ),
+      )
+    }
+
+    function ConfirmModal(props) {
+      const { title, message, confirmLabel, onConfirm, onCancel, busy } = props
+      return h(
+        ModalShell,
+        { title, onClose: onCancel },
+        h('div', { className: 'asa-modal-message' }, message),
+        h(
+          'div',
+          { className: 'asa-modal-actions' },
+          h(Button, { label: t('action.cancel'), onClick: onCancel, disabled: busy }),
+          h(Button, {
+            tone: 'danger',
+            label: confirmLabel,
+            onClick: onConfirm,
+            disabled: busy,
+          }),
+        ),
+      )
+    }
+
+    function WorkflowBar(props) {
+      const { workflows, activeId, defaultId, busy, onActivate, onNew, onEdit, onDelete } = props
+      return h(
+        'section',
+        { className: 'asa-workflows', 'aria-label': t('workflow.title') },
+        h(
+          'div',
+          { className: 'asa-workflows-head' },
+          h('div', { className: 'asa-workflows-title' }, t('workflow.title')),
+          h('div', { className: 'asa-workflows-hint' }, t('workflow.hint')),
+          h('span', { className: 'asa-card-spacer' }),
+          h(Button, {
+            tone: 'primary',
+            iconName: 'plus',
+            label: t('workflow.new'),
+            onClick: onNew,
+            disabled: busy,
+          }),
+        ),
+        h(
+          'div',
+          { className: 'asa-workflow-list' },
+          workflows.map((workflow) =>
+            h(
+              'div',
+              {
+                key: workflow.id,
+                className: classNames('asa-workflow', workflow.active ? 'asa-workflow-active' : ''),
+              },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'asa-workflow-main',
+                  disabled: busy,
+                  'aria-pressed': workflow.active ? 'true' : 'false',
+                  title: workflow.description || workflow.name,
+                  onClick: () => {
+                    if (!workflow.active) onActivate(workflow.id)
+                  },
+                },
+                h(
+                  'span',
+                  { className: 'asa-workflow-name-row' },
+                  h('span', { className: 'asa-workflow-name' }, workflow.name),
+                  workflow.active ? h(Badge, { tone: 'brand' }, t('workflow.active')) : null,
+                ),
+                workflow.description
+                  ? h('span', { className: 'asa-workflow-desc' }, workflow.description)
+                  : null,
+                h(
+                  'span',
+                  { className: 'asa-workflow-counts' },
+                  `${formatCount(t('workflow.agents'), workflow.agentCount || 0)} · ${formatCount(
+                    t('workflow.skills'),
+                    workflow.skillCount || 0,
+                  )}`,
+                ),
+              ),
+              h(
+                'div',
+                { className: 'asa-workflow-actions' },
+                h(IconButton, {
+                  iconName: 'edit',
+                  label: t('workflow.edit'),
+                  onClick: () => onEdit(workflow),
+                  disabled: busy,
+                }),
+                workflow.id !== defaultId
+                  ? h(IconButton, {
+                      iconName: 'trash',
+                      label: t('workflow.delete'),
+                      tone: 'danger',
+                      onClick: () => onDelete(workflow),
+                      disabled: busy,
+                    })
+                  : null,
+              ),
+            ),
+          ),
+        ),
+      )
+    }
+
+    function WorkflowDialog(props) {
+      const { dialog, busy, error, onChange, onSave, onCancel } = props
+      const editing = typeof dialog.id === 'string' && dialog.id !== ''
+      return h(
+        ModalShell,
+        {
+          title: t(editing ? 'workflow.editTitle' : 'workflow.newTitle'),
+          onClose: onCancel,
+        },
+        error ? h('div', { className: 'asa-form-error', role: 'alert' }, error) : null,
+        h(
+          'div',
+          { className: 'asa-form' },
+          h(
+            Field,
+            { label: t('workflow.name'), required: true },
+            h(TextInput, {
+              value: dialog.name,
+              placeholder: t('workflow.namePlaceholder'),
+              onChange: (value) => onChange({ ...dialog, name: value }),
+            }),
+          ),
+          h(
+            Field,
+            { label: t('workflow.description') },
+            h(TextArea, {
+              value: dialog.description ?? '',
+              rows: 3,
+              placeholder: t('workflow.descriptionPlaceholder'),
+              onChange: (value) => onChange({ ...dialog, description: value }),
+            }),
+          ),
+          h(
+            'div',
+            { className: 'asa-modal-actions' },
+            h(Button, { label: t('action.cancel'), onClick: onCancel, disabled: busy }),
+            h(Button, {
+              tone: 'primary',
+              label: t('action.save'),
+              onClick: onSave,
+              disabled: busy || String(dialog.name ?? '').trim() === '',
+            }),
+          ),
+        ),
+      )
+    }
+
+    function CopyDialog(props) {
+      const { picker, workflows, busy, error, onPick, onClose } = props
+      const targets = (workflows || []).filter((workflow) => workflow.id !== picker.sourceWorkflowId)
+      const title =
+        picker.kind === 'agent'
+          ? t('workflow.copyAgent', { name: picker.name })
+          : t('workflow.copySkill', { name: picker.name })
+      return h(
+        ModalShell,
+        {
+          title: t('workflow.copyTitle'),
+          hint: picker.kind === 'agent' ? t('workflow.copyHintAgent') : t('workflow.copyHintSkill'),
+          onClose,
+        },
+        error ? h('div', { className: 'asa-form-error', role: 'alert' }, error) : null,
+        h('div', { className: 'asa-copy-subject' }, title),
+        targets.length === 0
+          ? h('div', { className: 'asa-copy-empty' }, t('workflow.copyEmpty'))
+          : [
+              h('div', { key: 'label', className: 'asa-copy-label' }, t('workflow.copyTarget')),
+              h(
+                'div',
+                { key: 'list', className: 'asa-copy-list' },
+                targets.map((workflow) =>
+                  h(
+                    'button',
+                    {
+                      key: workflow.id,
+                      type: 'button',
+                      className: 'asa-copy-target',
+                      disabled: busy,
+                      onClick: () => onPick(workflow.id),
+                    },
+                    h(
+                      'span',
+                      { className: 'asa-copy-target-name' },
+                      workflow.name,
+                      workflow.active ? h(Badge, { tone: 'brand' }, t('workflow.active')) : null,
+                    ),
+                    h(
+                      'span',
+                      { className: 'asa-copy-target-meta' },
+                      `${formatCount(t('workflow.agents'), workflow.agentCount || 0)} · ${formatCount(
+                        t('workflow.skills'),
+                        workflow.skillCount || 0,
+                      )}`,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+      )
+    }
+
     function AgentCard(props) {
-      const { agent, data, onEdit, onDelete, confirm, onConfirm, onCancelConfirm, busy, sortable } = props
+      const { agent, data, onEdit, onDelete, onCopy, confirm, onConfirm, onCancelConfirm, busy, sortable } = props
       const skills = data.skills || []
       const chips = (agent.skills || []).map((name) => ({
         key: name,
@@ -2287,6 +2648,7 @@ window.__ModuleLoader__.load({
                 h(Button, { key: 'x', label: t('action.cancel'), onClick: onCancelConfirm, disabled: busy }),
               ]
             : [
+                h(IconButton, { key: 'copy', iconName: 'copy', label: t('action.copy'), onClick: onCopy }),
                 h(IconButton, { key: 'e', iconName: 'edit', label: t('action.edit'), onClick: onEdit }),
                 h(IconButton, { key: 'd', iconName: 'trash', label: t('action.delete'), tone: 'danger', onClick: onDelete }),
               ],
@@ -2306,13 +2668,19 @@ window.__ModuleLoader__.load({
     }
 
     function SkillCard(props) {
-      const { skill, data, onEdit, onDelete, confirm, onConfirm, onCancelConfirm, busy, sortable } = props
+      const { skill, data, onEdit, onDelete, onCopy, confirm, onConfirm, onCancelConfirm, busy, sortable } = props
       const usedBy = (data.agents || []).filter((agent) => (agent.skills || []).includes(skill.name)).length
       const binding = skill.binding
       const scopeBadge =
-        skill.scope === 'global' ? t('skill.scope.globalBadge') : t('skill.scope.projectBadge')
+        skill.scope === 'workflow'
+          ? t('skill.scope.workflowBadge')
+          : skill.scope === 'global'
+            ? t('skill.scope.globalBadge')
+            : t('skill.scope.projectBadge')
       let scopeDetail = ''
-      if (skill.scope === 'global') {
+      if (skill.scope === 'workflow') {
+        scopeDetail = data.activeWorkflow?.name || ''
+      } else if (skill.scope === 'global') {
         scopeDetail = t('skill.field.scope.globalHint')
       } else if (binding && binding.workspaces.length > 0) {
         const names = binding.workspaces.map((entry) => entry.title || entry.path)
@@ -2344,7 +2712,15 @@ window.__ModuleLoader__.load({
           }),
           h('span', { className: 'asa-card-title asa-mono' }, skill.name),
           h(Badge, { tone: skill.scope === 'global' ? undefined : 'brand' }, scopeBadge),
-          h(Badge, null, skill.source === 'managed' ? t('skill.source.managed') : t('skill.source.filesystem')),
+          h(
+            Badge,
+            null,
+            skill.source === 'workflow'
+              ? t('skill.source.workflow')
+              : skill.source === 'managed'
+                ? t('skill.source.managed')
+                : t('skill.source.filesystem'),
+          ),
           h('span', { className: 'asa-card-spacer' }),
           confirm
             ? [
@@ -2352,6 +2728,7 @@ window.__ModuleLoader__.load({
                 h(Button, { key: 'x', label: t('action.cancel'), onClick: onCancelConfirm, disabled: busy }),
               ]
             : [
+                h(IconButton, { key: 'copy', iconName: 'copy', label: t('action.copy'), onClick: onCopy }),
                 h(IconButton, { key: 'e', iconName: 'edit', label: t('action.edit'), onClick: onEdit }),
                 h(IconButton, { key: 'd', iconName: 'trash', label: t('action.delete'), tone: 'danger', onClick: onDelete }),
               ],
@@ -2466,6 +2843,11 @@ window.__ModuleLoader__.load({
       const [skillError, setSkillError] = useState(null)
       const [toast, setToast] = useState(null)
       const [confirm, setConfirm] = useState(null)
+      const [workflowDialog, setWorkflowDialog] = useState(null)
+      const [workflowError, setWorkflowError] = useState(null)
+      const [workflowDelete, setWorkflowDelete] = useState(null)
+      const [copyPicker, setCopyPicker] = useState(null)
+      const [copyError, setCopyError] = useState(null)
       const toastTimer = useRef(0)
       /**
        * `setBusy` is async state: two writes started in the same tick both read
@@ -3019,6 +3401,101 @@ window.__ModuleLoader__.load({
         })
       }, [host, runExclusive, showToast])
 
+      const closeItemEditors = () => {
+        setAgentEditor(null)
+        setSkillEditor(null)
+        setConfirm(null)
+        setAgentError(null)
+        setSkillError(null)
+      }
+
+      const activateWorkflow = useCallback(async (id) => {
+        if (sortRef.current !== null) return
+        await runExclusive(async () => {
+          try {
+            await postJson(API_WORKFLOW_ACTIVATE, { id })
+            if (!mountedRef.current) return
+            closeItemEditors()
+            setWorkflowDialog(null)
+            setCopyPicker(null)
+            await host.reload({ fresh: true })
+          } catch (error) {
+            if (mountedRef.current) showToast(describeError(error))
+          }
+        })
+      }, [host, runExclusive, showToast])
+
+      const saveWorkflow = useCallback(async () => {
+        if (!workflowDialog) return
+        const name = String(workflowDialog.name ?? '').trim()
+        if (name === '') {
+          setWorkflowError(t('workflow.errorName'))
+          return
+        }
+        setWorkflowError(null)
+        await runExclusive(async () => {
+          try {
+            const editing = typeof workflowDialog.id === 'string' && workflowDialog.id !== ''
+            await postJson(API_WORKFLOW_SAVE, {
+              ...(editing ? { id: workflowDialog.id } : { activate: true }),
+              name,
+              description: String(workflowDialog.description ?? ''),
+            })
+            if (!mountedRef.current) return
+            setWorkflowDialog(null)
+            setWorkflowError(null)
+            showToast(t('workflow.saved'))
+            closeItemEditors()
+            await host.reload({ fresh: true })
+          } catch (error) {
+            if (mountedRef.current) setWorkflowError(describeError(error))
+          }
+        })
+      }, [host, runExclusive, showToast, workflowDialog])
+
+      const deleteWorkflow = useCallback(async () => {
+        if (!workflowDelete) return
+        await runExclusive(async () => {
+          try {
+            await postJson(API_WORKFLOW_DELETE, { id: workflowDelete.id })
+            if (!mountedRef.current) return
+            setWorkflowDelete(null)
+            showToast(t('workflow.deleted'))
+            closeItemEditors()
+            await host.reload({ fresh: true })
+          } catch (error) {
+            if (mountedRef.current) showToast(describeError(error))
+          }
+        })
+      }, [host, runExclusive, showToast, workflowDelete])
+
+      const copyWorkflowItem = useCallback(async (targetWorkflowId) => {
+        if (!copyPicker) return
+        setCopyError(null)
+        await runExclusive(async () => {
+          try {
+            const payload = await postJson(API_WORKFLOW_COPY, {
+              kind: copyPicker.kind,
+              sourceWorkflowId: copyPicker.sourceWorkflowId,
+              targetWorkflowId,
+              ...(copyPicker.kind === 'agent' ? { id: copyPicker.id } : { name: copyPicker.name }),
+            })
+            if (!mountedRef.current) return
+            setCopyPicker(null)
+            setCopyError(null)
+            showToast(
+              t('workflow.copied', {
+                name: payload?.name ?? copyPicker.name,
+                target: payload?.targetWorkflowName ?? targetWorkflowId,
+              }),
+            )
+            await host.reload({ fresh: true })
+          } catch (error) {
+            if (mountedRef.current) setCopyError(describeError(error))
+          }
+        })
+      }, [copyPicker, host, runExclusive, showToast])
+
       const header = h(
         'header',
         { className: 'asa-header' },
@@ -3077,11 +3554,40 @@ window.__ModuleLoader__.load({
 
       const agents = data.agents || []
       const skills = data.skills || []
+      const workflows = data.workflows || []
+      const activeWorkflowId = data.activeWorkflowId || data.defaultWorkflowId || 'default'
+      const defaultWorkflowId = data.defaultWorkflowId || 'default'
+      const workflowBar = h(WorkflowBar, {
+        workflows,
+        activeId: activeWorkflowId,
+        defaultId: defaultWorkflowId,
+        busy: busy || sort !== null,
+        onActivate: activateWorkflow,
+        onNew: () => {
+          if (sortRef.current !== null) return
+          setWorkflowError(null)
+          setWorkflowDialog({ name: '', description: '' })
+        },
+        onEdit: (workflow) => {
+          if (sortRef.current !== null) return
+          setWorkflowError(null)
+          setWorkflowDialog({
+            id: workflow.id,
+            name: workflow.name,
+            description: workflow.description ?? '',
+          })
+        },
+        onDelete: (workflow) => {
+          if (sortRef.current !== null) return
+          setWorkflowDelete(workflow)
+        },
+      })
 
       return h(
         'div',
         { className: 'asa-page' },
         header,
+        workflowBar,
         host.status === 'error'
           ? h(
               'div',
@@ -3150,6 +3656,16 @@ window.__ModuleLoader__.load({
                           agent,
                           data,
                           busy,
+                          onCopy: () => {
+                            if (sortRef.current !== null) return
+                            setCopyError(null)
+                            setCopyPicker({
+                              kind: 'agent',
+                              id: agent.id,
+                              name: agent.name,
+                              sourceWorkflowId: activeWorkflowId,
+                            })
+                          },
                           confirm: confirm?.kind === 'agent' && confirm.id === agent.id,
                           onEdit: () => {
                             if (sortRef.current !== null) return
@@ -3181,7 +3697,7 @@ window.__ModuleLoader__.load({
                 if (sortRef.current !== null) return
                 setSkillError(null)
                 setAgentEditor(null)
-                setSkillEditor({ draft: skillDraftOf(undefined, data.workspaces || []), isNew: true })
+                setSkillEditor({ draft: skillDraftOf(undefined, data), isNew: true })
               },
               editing: skillEditor !== null,
               editorTitle: skillEditor && !skillEditor.isNew ? t('skill.edit') : t('skill.new'),
@@ -3218,7 +3734,7 @@ window.__ModuleLoader__.load({
                           label: t('action.new'),
                           onClick: () => {
                             if (sortRef.current !== null) return
-                            setSkillEditor({ draft: skillDraftOf(undefined, data.workspaces || []), isNew: true })
+                            setSkillEditor({ draft: skillDraftOf(undefined, data), isNew: true })
                           },
                         }),
                       )
@@ -3228,11 +3744,20 @@ window.__ModuleLoader__.load({
                           skill,
                           data,
                           busy,
+                          onCopy: () => {
+                            if (sortRef.current !== null) return
+                            setCopyError(null)
+                            setCopyPicker({
+                              kind: 'skill',
+                              name: skill.name,
+                              sourceWorkflowId: activeWorkflowId,
+                            })
+                          },
                           confirm: confirm?.kind === 'skill' && confirm.name === skill.name,
                           onEdit: () => {
                             if (sortRef.current !== null) return
                             setSkillError(null)
-                            setSkillEditor({ draft: skillDraftOf(skill, data.workspaces || []), isNew: false })
+                            setSkillEditor({ draft: skillDraftOf(skill, data), isNew: false })
                           },
                           onDelete: () => {
                             if (sortRef.current !== null) return
@@ -3259,6 +3784,42 @@ window.__ModuleLoader__.load({
               h('span', null, `${t('panel.globalRoot')} · ${shortPath(data.paths.globalSkills, 52)}`),
             )
           : null,
+        workflowDialog
+          ? h(WorkflowDialog, {
+              dialog: workflowDialog,
+              busy,
+              error: workflowError,
+              onChange: (dialog) => setWorkflowDialog(dialog),
+              onSave: saveWorkflow,
+              onCancel: () => {
+                setWorkflowDialog(null)
+                setWorkflowError(null)
+              },
+            })
+          : null,
+        workflowDelete
+          ? h(ConfirmModal, {
+              title: t('workflow.deleteTitle'),
+              message: t('workflow.deleteConfirm', { name: workflowDelete.name }),
+              confirmLabel: t('workflow.deleteConfirmLabel'),
+              busy,
+              onConfirm: deleteWorkflow,
+              onCancel: () => setWorkflowDelete(null),
+            })
+          : null,
+        copyPicker
+          ? h(CopyDialog, {
+              picker: copyPicker,
+              workflows,
+              busy,
+              error: copyError,
+              onPick: copyWorkflowItem,
+              onClose: () => {
+                setCopyPicker(null)
+                setCopyError(null)
+              },
+            })
+          : null,
         toast ? h('div', { className: 'asa-toast', role: 'status' }, toast) : null,
       )
     }
@@ -3282,6 +3843,50 @@ window.__ModuleLoader__.load({
 .asa-callhint-label { flex:none; }
 .asa-banner { flex:none; display:flex; align-items:center; gap:10px; padding:8px 18px;
   background:var(--dsw-alias-bg-layer-2,#ececf1); color:var(--dsw-alias-state-error-primary,#c0392b); font-size:12px; }
+.asa-workflows { flex:none; display:flex; flex-direction:column; gap:8px; padding:10px 18px 12px;
+  border-bottom:1px solid var(--dsw-alias-border-l1,#e4e4ea); background:var(--dsw-alias-bg-base,#fff); }
+.asa-workflows-head { display:flex; align-items:center; gap:10px; min-width:0; }
+.asa-workflows-title { font-size:12px; font-weight:600; flex:none; }
+.asa-workflows-hint { font-size:11px; color:var(--dsw-alias-label-secondary,#6b6b76); overflow:hidden;
+  text-overflow:ellipsis; white-space:nowrap; }
+.asa-workflow-list { display:flex; gap:8px; overflow-x:auto; padding:1px 1px 3px; }
+.asa-workflow { flex:none; display:flex; align-items:stretch; gap:2px; min-width:180px; max-width:300px;
+  border:1px solid var(--dsw-alias-border-l1,#e4e4ea); border-radius:10px; background:var(--dsw-alias-bg-layer-1,#f6f6f8); }
+.asa-workflow-active { border-color:var(--dsw-alias-brand-primary,#4f6ef7);
+  box-shadow:0 0 0 1px var(--dsw-alias-brand-primary,#4f6ef7) inset;
+  background:var(--dsw-alias-bg-base,#fff); }
+.asa-workflow-main { flex:1; min-width:0; display:flex; flex-direction:column; gap:3px; text-align:left;
+  border:0; background:transparent; color:inherit; padding:8px 10px; cursor:pointer; font:inherit; }
+.asa-workflow-main:hover { background:var(--dsw-alias-bg-layer-2,#ececf1); border-radius:9px 0 0 9px; }
+.asa-workflow-main:disabled { cursor:default; opacity:.72; }
+.asa-workflow-name-row { display:flex; align-items:center; gap:6px; min-width:0; }
+.asa-workflow-name { font-size:12.5px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.asa-workflow-desc { font-size:11px; color:var(--dsw-alias-label-secondary,#6b6b76); overflow:hidden;
+  text-overflow:ellipsis; white-space:nowrap; }
+.asa-workflow-counts { font-size:10.5px; color:var(--dsw-alias-label-secondary,#6b6b76); }
+.asa-workflow-actions { display:flex; flex-direction:column; justify-content:center; gap:2px; padding:2px 4px 2px 0; }
+.asa-modal-backdrop { position:fixed; inset:0; z-index:1000; display:flex; align-items:center; justify-content:center;
+  padding:24px; background:rgba(15,15,22,.42); }
+.asa-modal { width:min(460px,100%); max-height:min(82vh,760px); overflow:auto; display:flex; flex-direction:column;
+  gap:10px; padding:16px; border-radius:14px; background:var(--dsw-alias-bg-base,#fff);
+  color:var(--dsw-alias-label-primary,#1b1b1f); box-shadow:0 18px 48px rgba(0,0,0,.28); }
+.asa-modal-head { display:flex; align-items:center; gap:8px; }
+.asa-modal-title { flex:1; font-size:14px; font-weight:600; }
+.asa-modal-hint { font-size:11.5px; line-height:1.55; color:var(--dsw-alias-label-secondary,#6b6b76); }
+.asa-modal-body { display:flex; flex-direction:column; gap:10px; }
+.asa-modal-message { font-size:12.5px; line-height:1.65; }
+.asa-modal-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:4px; }
+.asa-copy-subject { font-size:12.5px; font-weight:600; }
+.asa-copy-label { font-size:11px; color:var(--dsw-alias-label-secondary,#6b6b76); }
+.asa-copy-list { display:flex; flex-direction:column; gap:6px; }
+.asa-copy-target { display:flex; flex-direction:column; align-items:flex-start; gap:3px; padding:9px 10px;
+  border:1px solid var(--dsw-alias-border-l1,#e4e4ea); border-radius:10px;
+  background:var(--dsw-alias-bg-layer-1,#f6f6f8); color:inherit; cursor:pointer; font:inherit; text-align:left; }
+.asa-copy-target:hover { border-color:var(--dsw-alias-brand-primary,#4f6ef7); background:var(--dsw-alias-bg-base,#fff); }
+.asa-copy-target:disabled { opacity:.6; cursor:default; }
+.asa-copy-target-name { display:flex; align-items:center; gap:6px; font-size:12.5px; font-weight:600; }
+.asa-copy-target-meta { font-size:11px; color:var(--dsw-alias-label-secondary,#6b6b76); }
+.asa-copy-empty { font-size:12px; line-height:1.6; color:var(--dsw-alias-label-secondary,#6b6b76); padding:6px 0; }
 .asa-body { flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px;
   padding:14px 18px; overflow:hidden; }
 .asa-col { display:flex; flex-direction:column; min-height:0; overflow:hidden; border-radius:12px;

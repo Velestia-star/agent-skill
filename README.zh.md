@@ -13,6 +13,16 @@ DeepSeek Harness 的侧栏插件：自己造**子智能体**和**技能**，然�
 
 每个对话的会话头部、三个点菜单左边还有一个 **智能体团队** 按钮。点开是当前对话的惰性只读树，根是顶层会话：有分支连线、绿色「工作中」实心点、绿色圆环「已完成」点、灰色「空闲」点、当前节点标记、工作中/已加载摘要、可滚轮滚动的树区域，以及每 5 秒刷新顶层。每行右侧显示该会话的活动轮时长和 token 总用量（拿不到时显示 `—`）。状态和时长来自实时 Session controller，子智能体完成会立刻变成已完成，运行中的时长每秒走一次；只有树的形状变化等 5 秒刷新。打开时只读第一层，所以开了很久的对话也能立刻打开；每个节点带展开按钮，按需只读该分支。点击成员会跳转到该对话，面板保持打开并跟随新对话刷新、继续显示该位置：会自动展开从根到当前节点的路径并滚动到当前位置。鼠标停在某一行上会显示该对话的开始时间，而不是指标。面板使用和内置 subagent 目录相同的菜单底色。
 
+## 工作流
+
+面板最上方的总览条用来切换**工作流**。一个工作流是一整套子智能体 + 技能：当前工作流决定面板里的卡片、`delegate_agent`、`/chief` 和所有对话的技能注入。当前选择全局生效，重启后保持。原有的 `agents.json` 与全局/项目/托管技能自动归入迁移生成的**默认工作流**。
+
+- 在总览条上**新建 / 重命名 / 删除**工作流。默认工作流不能删除；删除其他工作流会一并删掉它自己的子智能体定义与独立技能副本，不影响别的工作流。
+- **复制**：每张子智能体和技能卡片右上角都有复制按钮，点开后选目标工作流：
+  - **子智能体**复制为独立定义：新 id、自动唯一名称（重名追加 `-2`、`-3`）。引用的技能**不会**自动复制，目标里缺的技能会在卡片上显示 `⚠`。
+  - **技能**在目标工作流自己的技能目录里生成一份独立 `SKILL.md` 副本（保留描述与正文；重名追加 `-2`、`-3`）。之后改任意一边都不会同步另一边。
+- **工作流本地技能**：非默认工作流只列出自己的本地技能；在那里新建、复制、编辑技能都写到 `workflows/<id>/skills/`。默认工作流保留原来的全局/项目/托管新建方式，复制进默认工作流的技能则成为工作流本地副本。所有本地技能都会注入当前工作流的每个对话（共用 24 000 字符提示预算），切换工作流时实时刷新已有会话。全局/项目技能本身仍在 DSH 的原生技能目录里，模型仍可能发现当前工作流之外的这类技能：本地注入是按工作流隔离数据，不是文件系统沙箱。
+
 ## 依赖
 
 - 带 Web UI 的 DeepSeek Harness（面板是 Client slot 入口）。
@@ -76,7 +86,7 @@ dsh plugin install /absolute/path/to/dsh-agent-skill
 | 技能名 | 与文件目录同名。英文小写字母、数字、连字符（`a-z0-9-`，最长 63）。 |
 | 描述 | 必填。模型据此判断何时触发。 |
 | 适用场景 | 可选，补充触发条件（写进 `whenToUse`）。 |
-| 创建位置 | **全局**——所有工作区可用。**项目**——只在你选的工作区/对话里。 |
+| 创建位置 | **全局**——所有工作区可用。**项目**——只在你选的工作区/对话里。非默认工作流显示**当前工作流**：技能只属于这个工作流。 |
 | 指令内容 | 模型要照做的正文。 |
 
 项目技能会展开工作区树：
@@ -88,14 +98,17 @@ dsh plugin install /absolute/path/to/dsh-agent-skill
 
 ### 3. 给子智能体配技能
 
-在子智能体编辑器的「技能」里勾选。派活时 Host 会读每一份 `SKILL.md`，把正文（合计上限 24 000 字符）拼在子智能体提示词前面，再接上任务。
+在子智能体编辑器的「技能」里勾选。派活时 Host 会读每一份外部 `SKILL.md`，把正文（合计上限 24 000 字符）拼在子智能体提示词前面，再接上任务。工作流本地技能已经通过会话的提示段落送达，子智能体不会再收到一份重复内容。
 
 ## 数据放在哪
 
 | 数据 | 位置 |
 |---|---|
-| 子智能体定义 | `<dshHome>/agent-skill/agents.json` —— `{ "version": 1, "agents": [...], "rank": [agentId, …] }`，`rank` 是顶层展示顺序，每次写盘时 `agents` 数组本身也会按这个顺序重排 |
-| 技能绑定 | `<dshHome>/agent-skill/skills.json` —— `{ "version": 1, "bindings": {…}, "rank": [技能名, …] }`，`rank` 是顶层展示顺序 |
+| 工作流元数据 | `<dshHome>/agent-skill/workflows.json` —— `{ "version": 1, "activeId": "default", "workflows": [{ "id", "name", "description", "skillRank", … }] }` |
+| 默认工作流的子智能体定义 | `<dshHome>/agent-skill/agents.json` —— `{ "version": 1, "agents": [...], "rank": [agentId, …] }`，`rank` 是顶层展示顺序，每次写盘时 `agents` 数组本身也会按这个顺序重排 |
+| 其他工作流的子智能体定义 | `<dshHome>/agent-skill/workflows/<工作流 id>/agents.json` —— 结构相同 |
+| 工作流本地技能 | `<dshHome>/agent-skill/workflows/<工作流 id>/skills/<技能名>/SKILL.md`（包括复制进默认工作流的技能） |
+| 默认工作流的技能绑定 | `<dshHome>/agent-skill/skills.json` —— `{ "version": 1, "bindings": {…}, "rank": [技能名, …] }`，`rank` 是默认工作流的顶层展示顺序；非默认工作流使用各自的 `skillRank` |
 | 按对话生效的技能正文 | `<dshHome>/agent-skill/managed-skills/<技能名>/SKILL.md` |
 | 全局技能 | `<dshHome>/skills/<技能名>/SKILL.md`（以及 `<agentsHome>/skills`） |
 | 项目技能 | `<项目根>/.dsh/skills/<技能名>/SKILL.md`（最近的 `.git` 祖先） |
@@ -108,7 +121,7 @@ dsh plugin install /absolute/path/to/dsh-agent-skill
 - `rank` 缺失或非法（不是数组、含非字符串、重复、未知 key）时，保留每个有效 key 的首次出现，未覆盖的项按基础顺序补到末尾——子智能体用 `agents` 数组顺序，技能用名字的 `localeCompare` 字母序。读取时应用同一套归一化，保存、删除或排序写盘前再应用一次，旧文件会被重写成完整顺序。
 - 旧的逐行 `order` 字段和旧顶层技能 `order` 映射一律忽略：不参与排序、不做迁移；下次写盘时会消失。
 
-这些根目录是 `@deepseek-ai/dsh-skill-filesystem` 扫描全局与项目来源时用的位置（它自己的 custom / bundled 根不在管理范围内），所以写在这里的技能不需要第二个 provider 就能进模型目录。面板也会列出插件之外创建的技能。
+这些外部根目录是 `@deepseek-ai/dsh-skill-filesystem` 扫描全局与项目来源时用的位置（它自己的 custom / bundled 根不在管理范围内），所以写在这里的技能不需要第二个 provider 就能进模型目录。默认工作流的面板也会列出插件之外创建的技能。工作流本地文件不在这些原生根目录里，由插件通过自己的会话提示段落注入。
 
 ## HTTP 接口
 
@@ -116,7 +129,7 @@ dsh plugin install /absolute/path/to/dsh-agent-skill
 
 | 方法 | 路由 | 用途 |
 |---|---|---|
-| `GET` | `/api/dsh-agent-skill/state` | 子智能体、技能、模型、工具、工作区、会话、路径 |
+| `GET` | `/api/dsh-agent-skill/state` | 当前工作流的子智能体和技能、全部工作流摘要、模型、工具、工作区、会话、路径 |
 | `GET` | `/api/dsh-agent-skill/team?sessionId=&parentId=` | 子智能体树的一层，并返回根到当前的 `trail`；不给 `parentId` 读根层，给了就展开该分支 |
 | `GET` | `/api/dsh-agent-skill/model?provider=&model=` | 某条模型路由的思考强度与上下文窗口 |
 | `GET` | `/api/dsh-agent-skill/skill?path=` | 读取托管根目录内的一份 `SKILL.md` |
@@ -126,6 +139,10 @@ dsh plugin install /absolute/path/to/dsh-agent-skill
 | `POST` | `/api/dsh-agent-skill/skills/save` | 写入技能及其绑定 |
 | `POST` | `/api/dsh-agent-skill/skills/delete` | 删除技能与插件为它写过的文件 |
 | `POST` | `/api/dsh-agent-skill/skills/arrange` | 保存技能顺序（`{ names }`，当前全部技能名的一个完整排列；载荷不合法返回 `400 invalid-arrangement`，其他 HTTP 方法返回 `405`） |
+| `POST` | `/api/dsh-agent-skill/workflows/save` | 新建（`{ name, description?, activate? }`）或重命名/改说明（`{ id, name, description? }`）工作流 |
+| `POST` | `/api/dsh-agent-skill/workflows/activate` | 把 `{ id }` 设为全局当前工作流 |
+| `POST` | `/api/dsh-agent-skill/workflows/delete` | 删除一个非默认工作流（`{ id }`）及其本地数据 |
+| `POST` | `/api/dsh-agent-skill/workflows/copy` | 复制到另一个工作流：`{ kind: "agent", sourceWorkflowId, targetWorkflowId, id }` 或 `{ kind: "skill", sourceWorkflowId, targetWorkflowId, name }` |
 
 ## 模型侧工具
 

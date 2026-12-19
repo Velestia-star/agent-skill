@@ -29,6 +29,10 @@ const ROUTES = {
   skillSave: '/api/dsh-agent-skill/skills/save',
   skillDelete: '/api/dsh-agent-skill/skills/delete',
   skillArrange: '/api/dsh-agent-skill/skills/arrange',
+  workflowSave: '/api/dsh-agent-skill/workflows/save',
+  workflowActivate: '/api/dsh-agent-skill/workflows/activate',
+  workflowDelete: '/api/dsh-agent-skill/workflows/delete',
+  workflowCopy: '/api/dsh-agent-skill/workflows/copy',
 }
 
 /** Wait for the plugin's asynchronous startup pass. */
@@ -315,6 +319,16 @@ async function createSkill(box, name) {
   })
   assert.equal(saved.status, 200, `skill ${name} saved`)
   return saved.json
+}
+
+async function createWorkflow(box, name, activate = false) {
+  const saved = await post(box.state, ROUTES.workflowSave, {
+    name,
+    description: `${name} description.`,
+    activate,
+  })
+  assert.equal(saved.status, 200, `workflow ${name} saved`)
+  return saved.json.workflow
 }
 
 let root
@@ -1943,4 +1957,255 @@ test('a partial rank keeps a renamed skill in place', async (t) => {
 
   const second = await box.boot()
   assert.deepEqual(skillNames(await call(second.state, ROUTES.state)), ['skill-b', 'skill-a', 'skill-cc'])
+})
+
+test('workflows migrate existing data and isolate subagent definitions', async (t) => {
+  const box = await isolatedHarness(t)
+  await createAgent(box, 'default-worker')
+
+  const initial = await call(box.state, ROUTES.state)
+  assert.equal(initial.json.activeWorkflowId, 'default')
+  assert.equal(initial.json.workflows.length, 1)
+  assert.equal(initial.json.workflows[0].name, '默认工作流')
+  assert.equal(initial.json.workflows[0].agentCount, 1)
+
+  const created = await post(box.state, ROUTES.workflowSave, {
+    name: '视频工作流',
+    description: '视频制作',
+    activate: true,
+  })
+  assert.equal(created.status, 200)
+  const videoId = created.json.workflow.id
+  assert.equal(created.json.activeWorkflowId, videoId)
+
+  let state = await call(box.state, ROUTES.state)
+  assert.equal(state.json.activeWorkflowId, videoId)
+  assert.deepEqual(state.json.agents, [])
+  assert.deepEqual(state.json.skills, [])
+  assert.equal(state.json.workflows.find((workflow) => workflow.id === 'default').agentCount, 1)
+
+  await createAgent(box, 'video-worker')
+  state = await call(box.state, ROUTES.state)
+  assert.deepEqual(agentNames(state), ['video-worker'])
+  assert.match(box.state.tools.get('delegate_agent').description, /video-worker/)
+
+  await post(box.state, ROUTES.workflowActivate, { id: 'default' })
+  state = await call(box.state, ROUTES.state)
+  assert.deepEqual(agentNames(state), ['default-worker'])
+  assert.match(box.state.tools.get('delegate_agent').description, /default-worker/)
+  assert.doesNotMatch(box.state.tools.get('delegate_agent').description, /video-worker/)
+
+  await post(box.state, ROUTES.workflowActivate, { id: videoId })
+  state = await call(box.state, ROUTES.state)
+  assert.deepEqual(agentNames(state), ['video-worker'])
+
+  const renamed = await post(box.state, ROUTES.workflowSave, {
+    id: videoId,
+    name: '视频工作流 2',
+    description: '改过',
+  })
+  assert.equal(renamed.status, 200)
+  state = await call(box.state, ROUTES.state)
+  assert.equal(state.json.activeWorkflow.name, '视频工作流 2')
+  assert.equal(state.json.activeWorkflow.description, '改过')
+
+  const deleted = await post(box.state, ROUTES.workflowDelete, { id: videoId })
+  assert.equal(deleted.status, 200)
+  state = await call(box.state, ROUTES.state)
+  assert.equal(state.json.activeWorkflowId, 'default')
+  assert.deepEqual(agentNames(state), ['default-worker'])
+  assert.equal(state.json.workflows.length, 1)
+
+  const immutable = await post(box.state, ROUTES.workflowDelete, { id: 'default' })
+  assert.equal(immutable.status, 400)
+  const duplicate = await post(box.state, ROUTES.workflowSave, { name: '默认工作流' })
+  assert.equal(duplicate.status, 409)
+})
+
+test('copying an agent creates an independent copy and does not auto-copy skills', async (t) => {
+  const box = await isolatedHarness(t)
+  await createSkill(box, 'source-skill')
+  const saved = await post(box.state, ROUTES.agentSave, {
+    name: 'copy-worker',
+    skills: ['source-skill'],
+    tools: ['read'],
+    maxDepth: 2,
+  })
+  assert.equal(saved.status, 200)
+  const sourceId = saved.json.agent.id
+  const target = await createWorkflow(box, 'Copy Target', false)
+
+  const first = await post(box.state, ROUTES.workflowCopy, {
+    kind: 'agent',
+    sourceWorkflowId: 'default',
+    targetWorkflowId: target.id,
+    id: sourceId,
+  })
+  assert.equal(first.status, 200)
+  assert.equal(first.json.name, 'copy-worker')
+  assert.notEqual(first.json.id, sourceId)
+
+  let state = await call(box.state, ROUTES.state)
+  assert.equal(state.json.activeWorkflowId, 'default')
+  assert.deepEqual(agentNames(state), ['copy-worker'])
+  assert.deepEqual(skillNames(state), ['source-skill'])
+
+  await post(box.state, ROUTES.workflowActivate, { id: target.id })
+  const second = await post(box.state, ROUTES.workflowCopy, {
+    kind: 'agent',
+    sourceWorkflowId: 'default',
+    targetWorkflowId: target.id,
+    id: sourceId,
+  })
+  assert.equal(second.status, 200)
+  assert.equal(second.json.name, 'copy-worker-2')
+
+  state = await call(box.state, ROUTES.state)
+  assert.deepEqual(agentNames(state), ['copy-worker', 'copy-worker-2'])
+  assert.deepEqual(state.json.skills, [], 'skills are not copied with an agent')
+  const copied = state.json.agents.find((agent) => agent.name === 'copy-worker-2')
+  assert.deepEqual(copied.skills, ['source-skill'])
+  assert.deepEqual(copied.tools, ['read'])
+  assert.equal(copied.maxDepth, 2)
+
+  await post(box.state, ROUTES.workflowActivate, { id: 'default' })
+  state = await call(box.state, ROUTES.state)
+  assert.deepEqual(agentNames(state), ['copy-worker'])
+})
+
+test('copying a skill creates an independent workflow-local copy', async (t) => {
+  const box = await isolatedHarness(t)
+  await createSkill(box, 'review-skill')
+  const target = await createWorkflow(box, 'Review Flow', true)
+
+  const first = await post(box.state, ROUTES.workflowCopy, {
+    kind: 'skill',
+    sourceWorkflowId: 'default',
+    targetWorkflowId: target.id,
+    name: 'review-skill',
+  })
+  assert.equal(first.status, 200)
+  assert.equal(first.json.name, 'review-skill')
+
+  let state = await call(box.state, ROUTES.state)
+  assert.deepEqual(skillNames(state), ['review-skill'])
+  const local = state.json.skills[0]
+  assert.equal(local.scope, 'workflow')
+  assert.equal(local.source, 'workflow')
+  assert.equal(local.content.trim(), 'Body of review-skill.')
+  assert.ok(local.path.includes(target.id))
+
+  const edited = await post(box.state, ROUTES.skillSave, {
+    originalName: 'review-skill',
+    name: 'review-skill',
+    description: 'local edited',
+    content: 'Local body.',
+    scope: 'workflow',
+  })
+  assert.equal(edited.status, 200)
+  state = await call(box.state, ROUTES.state)
+  assert.equal(state.json.skills[0].content.trim(), 'Local body.')
+  assert.equal(state.json.skills[0].description, 'local edited')
+
+  const second = await post(box.state, ROUTES.workflowCopy, {
+    kind: 'skill',
+    sourceWorkflowId: 'default',
+    targetWorkflowId: target.id,
+    name: 'review-skill',
+  })
+  assert.equal(second.status, 200)
+  assert.equal(second.json.name, 'review-skill-2')
+  state = await call(box.state, ROUTES.state)
+  assert.deepEqual(skillNames(state), ['review-skill', 'review-skill-2'])
+  assert.equal(
+    state.json.skills.find((skill) => skill.name === 'review-skill-2').content.trim(),
+    'Body of review-skill.',
+  )
+
+  // Copying a workflow-local skill back into the default workflow keeps it an
+  // independent workflow-local copy, and collides with the existing global one.
+  const intoDefault = await post(box.state, ROUTES.workflowCopy, {
+    kind: 'skill',
+    sourceWorkflowId: target.id,
+    targetWorkflowId: 'default',
+    name: 'review-skill',
+  })
+  assert.equal(intoDefault.status, 200)
+  assert.equal(intoDefault.json.name, 'review-skill-2')
+
+  await post(box.state, ROUTES.workflowActivate, { id: 'default' })
+  state = await call(box.state, ROUTES.state)
+  assert.deepEqual(skillNames(state), ['review-skill', 'review-skill-2'])
+  const globalSkill = state.json.skills.find((skill) => skill.name === 'review-skill')
+  assert.equal(globalSkill.content.trim(), 'Body of review-skill.')
+  assert.equal(globalSkill.scope, 'global')
+  const defaultCopy = state.json.skills.find((skill) => skill.name === 'review-skill-2')
+  assert.equal(defaultCopy.scope, 'workflow')
+  assert.equal(defaultCopy.source, 'workflow')
+  assert.equal(defaultCopy.content.trim(), 'Local body.')
+
+  await post(box.state, ROUTES.workflowActivate, { id: target.id })
+  state = await call(box.state, ROUTES.state)
+  assert.equal(
+    state.json.skills.find((skill) => skill.name === 'review-skill').content.trim(),
+    'Local body.',
+  )
+
+  const deleted = await post(box.state, ROUTES.workflowDelete, { id: target.id })
+  assert.equal(deleted.status, 200)
+  state = await call(box.state, ROUTES.state)
+  assert.deepEqual(skillNames(state), ['review-skill', 'review-skill-2'])
+  await assert.rejects(
+    stat(path.join(box.home, 'agent-skill', 'workflows', target.id, 'skills', 'review-skill', 'SKILL.md')),
+  )
+})
+
+test('workflow-local skills are injected into active workflow sessions and removed on switch', async (t) => {
+  const box = await isolatedHarness(t)
+  const target = await createWorkflow(box, 'Injected Flow', true)
+
+  let section
+  const fakeAgent = {
+    id: 'session-wf',
+    ctx: {
+      get: (service) =>
+        service === 'systemPrompt'
+          ? {
+              section(definition) {
+                section = definition
+                return () => {
+                  section = undefined
+                }
+              },
+            }
+          : undefined,
+      effect: (fn) => {
+        const dispose = fn()
+        return typeof dispose === 'function' ? dispose : () => {}
+      },
+    },
+  }
+  const originalList = box.services.agents.list
+  box.services.agents.list = () => [fakeAgent]
+  try {
+    const saved = await post(box.state, ROUTES.skillSave, {
+      name: 'wf-inject',
+      description: 'Workflow local injection.',
+      content: 'INJECTED WORKFLOW BODY',
+      scope: 'global',
+    })
+    assert.equal(saved.status, 200)
+    assert.ok(section, 'session section registered')
+    assert.equal(section.name, 'dsh-agent-skill/session-skills')
+    assert.match(section.text(), /## 技能：wf-inject/)
+    assert.match(section.text(), /INJECTED WORKFLOW BODY/)
+    assert.equal((await call(box.state, ROUTES.state)).json.skills[0].scope, 'workflow')
+
+    await post(box.state, ROUTES.workflowActivate, { id: 'default' })
+    assert.equal(section, undefined, 'switching to default drops the non-default workflow section')
+    assert.deepEqual(skillNames(await call(box.state, ROUTES.state)), [])
+  } finally {
+    box.services.agents.list = originalList
+  }
+  assert.ok(target.id)
 })

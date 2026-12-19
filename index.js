@@ -54,9 +54,15 @@ const AGENT_ARRANGE_ROUTE = `${ROUTE_BASE}/agents/arrange`
 const SKILL_SAVE_ROUTE = `${ROUTE_BASE}/skills/save`
 const SKILL_DELETE_ROUTE = `${ROUTE_BASE}/skills/delete`
 const SKILL_ARRANGE_ROUTE = `${ROUTE_BASE}/skills/arrange`
+const WORKFLOW_SAVE_ROUTE = `${ROUTE_BASE}/workflows/save`
+const WORKFLOW_ACTIVATE_ROUTE = `${ROUTE_BASE}/workflows/activate`
+const WORKFLOW_DELETE_ROUTE = `${ROUTE_BASE}/workflows/delete`
+const WORKFLOW_COPY_ROUTE = `${ROUTE_BASE}/workflows/copy`
 
 const TOOL_NAME = 'delegate_agent'
 const RUN_CODE_NAME = 'run_code'
+const DEFAULT_WORKFLOW_ID = 'default'
+const DEFAULT_WORKFLOW_NAME = '默认工作流'
 const SECTION_NAME = `${PLUGIN_ID}/session-skills`
 
 const MAX_BODY_BYTES = 512 * 1024
@@ -105,6 +111,28 @@ function managedSkillDir(name) {
 function childrenFile() {
   return path.join(storeDir(), 'children.json')
 }
+
+function workflowsFile() {
+  return path.join(storeDir(), 'workflows.json')
+}
+
+function workflowDir(id) {
+  return path.join(storeDir(), 'workflows', id)
+}
+
+function workflowAgentsFile(id) {
+  return id === DEFAULT_WORKFLOW_ID ? agentsFile() : path.join(workflowDir(id), 'agents.json')
+}
+
+function workflowSkillsRoot(id) {
+  return path.join(workflowDir(id), 'skills')
+}
+
+function agentsFileFor(workflowId = activeWorkflowId) {
+  return workflowAgentsFile(workflowId)
+}
+
+let activeWorkflowId = DEFAULT_WORKFLOW_ID
 
 function canonicalKey(value) {
   const resolved = path.resolve(value)
@@ -394,6 +422,15 @@ async function readSkillFile(filePath) {
   }
 }
 
+async function fileExists(filePath) {
+  try {
+    await fs.stat(filePath)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /* ------------------------------------------------------------ workspaces */
 
 /**
@@ -669,10 +706,11 @@ function dropRankKey(rank, key) {
   )
 }
 
-async function readAgentStore() {
+async function readAgentStore(workflowId = activeWorkflowId) {
+  const file = agentsFileFor(workflowId)
   let text
   try {
-    text = await fs.readFile(agentsFile(), 'utf8')
+    text = await fs.readFile(file, 'utf8')
   } catch {
     return { agents: [], rank: [] }
   }
@@ -704,17 +742,17 @@ async function readAgentStore() {
     const ordered = applyRank(agents, parsed?.rank, (agent) => agent.id)
     return { agents: ordered, rank: ordered.map((agent) => agent.id) }
   } catch (error) {
-    await quarantineCorrupt(agentsFile(), error)
+    await quarantineCorrupt(file, error)
     return { agents: [], rank: [] }
   }
 }
 
-async function writeAgentStore(agents, rank) {
+async function writeAgentStore(agents, rank, workflowId = activeWorkflowId) {
   const orderedRank = rankOf(rank, agents.map((agent) => agent.id))
   const byId = new Map(agents.map((agent) => [agent.id, agent]))
   const orderedAgents = orderedRank.map((id) => byId.get(id)).filter((agent) => agent !== undefined)
   await serializeWrite(async () => {
-    const file = agentsFile()
+    const file = agentsFileFor(workflowId)
     await fs.mkdir(path.dirname(file), { recursive: true })
     const payload = JSON.stringify({ version: 1, agents: orderedAgents, rank: orderedRank }, null, 2)
     const temporary = `${file}.${process.pid}.tmp`
@@ -722,6 +760,128 @@ async function writeAgentStore(agents, rank) {
     await fs.rename(temporary, file)
   })
   return orderedAgents
+}
+
+/* -------------------------------------------------------------- workflows */
+
+function workflowIdOk(value) {
+  return typeof value === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(value)
+}
+
+function newWorkflowId() {
+  return `wf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+}
+
+function workflowDisplayName(value, fallback) {
+  const text = String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80)
+  return text === '' ? fallback : text
+}
+
+function normalizeWorkflowEntry(raw, now = Date.now()) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  let id
+  if (raw.id === DEFAULT_WORKFLOW_ID) id = DEFAULT_WORKFLOW_ID
+  else if (workflowIdOk(raw.id)) id = raw.id
+  else return undefined
+  const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt : now
+  return {
+    id,
+    name: workflowDisplayName(raw.name, id === DEFAULT_WORKFLOW_ID ? DEFAULT_WORKFLOW_NAME : 'Workflow'),
+    description: String(raw.description ?? '').trim().slice(0, 240),
+    createdAt,
+    updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : createdAt,
+    skillRank: Array.isArray(raw.skillRank)
+      ? [...new Set(raw.skillRank.map(String).filter((name) => name !== ''))]
+      : [],
+  }
+}
+
+function normalizeWorkflowStore(raw) {
+  const now = Date.now()
+  const workflows = []
+  const seen = new Set()
+  for (const entry of Array.isArray(raw?.workflows) ? raw.workflows : []) {
+    const workflow = normalizeWorkflowEntry(entry, now)
+    if (workflow === undefined || seen.has(workflow.id)) continue
+    seen.add(workflow.id)
+    workflows.push(workflow)
+  }
+  let defaultEntry = workflows.find((workflow) => workflow.id === DEFAULT_WORKFLOW_ID)
+  if (defaultEntry === undefined) {
+    defaultEntry = normalizeWorkflowEntry({ id: DEFAULT_WORKFLOW_ID }, now)
+    workflows.unshift(defaultEntry)
+  } else {
+    workflows.splice(workflows.indexOf(defaultEntry), 1)
+    workflows.unshift(defaultEntry)
+  }
+  const activeId = workflows.some((workflow) => workflow.id === raw?.activeId)
+    ? raw.activeId
+    : DEFAULT_WORKFLOW_ID
+  const state = { version: 1, activeId, workflows }
+  const changed = JSON.stringify(state) !== JSON.stringify(raw)
+  return { state, changed }
+}
+
+async function writeWorkflowStore(state) {
+  const payload = JSON.stringify(
+    {
+      version: 1,
+      activeId: state.activeId,
+      workflows: state.workflows,
+    },
+    null,
+    2,
+  )
+  await serializeWrite(async () => {
+    const file = workflowsFile()
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    const temporary = `${file}.${process.pid}.tmp`
+    await fs.writeFile(temporary, payload, 'utf8')
+    await fs.rename(temporary, file)
+  })
+}
+
+async function ensureWorkflowStore() {
+  const file = workflowsFile()
+  let raw
+  let missing = false
+  let corrupt = false
+  try {
+    const text = await fs.readFile(file, 'utf8')
+    try {
+      raw = JSON.parse(text.replace(/^\uFEFF/, ''))
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new Error('workflow store is not an object')
+      }
+    } catch (error) {
+      corrupt = true
+      await quarantineCorrupt(file, error)
+    }
+  } catch (error) {
+    if (error?.code === 'ENOENT') missing = true
+    else if (!corrupt) throw error
+  }
+  const normalized = normalizeWorkflowStore(raw)
+  if (missing || corrupt || normalized.changed) await writeWorkflowStore(normalized.state)
+  activeWorkflowId = normalized.state.activeId
+  return normalized.state
+}
+
+function nextCopyName(base, taken, limit, normalize) {
+  const source = normalize(base)
+  const used = new Set([...taken].map((name) => String(name).toLowerCase()))
+  if (!used.has(source.toLowerCase())) return source
+  for (let index = 2; index < 1000; index += 1) {
+    const suffix = `-${index}`
+    const stem = source.slice(0, Math.max(1, limit - suffix.length)).replace(/-+$/g, '')
+    const candidate = normalize(`${stem}${suffix}`)
+    if (candidate !== '' && !used.has(candidate.toLowerCase())) return candidate
+  }
+  return normalize(`${source.slice(0, Math.max(1, limit - 8))}-${Date.now().toString(36).slice(-4)}`)
 }
 
 /* ---------------------------------------------------------- skill bindings */
@@ -785,20 +945,48 @@ function sessionsOfBinding(binding) {
 
 /* ------------------------------------------------------------------ skills */
 
-async function collectSkills(ctx) {
-  const { roots, projectRoots } = allSkillRoots(ctx)
-  const state = await readBindings()
-  const bindings = state.bindings
-  const byName = new Map()
+async function scanWorkflowLocalSkills(workflowId) {
+  const root = workflowSkillsRoot(workflowId)
+  const skills = await scanSkillRoot(root, { scope: 'workflow' })
+  return skills.map((skill) => ({
+    ...skill,
+    scope: 'workflow',
+    source: 'workflow',
+    workflowId,
+    workspacePath: undefined,
+    workspaceName: undefined,
+    projectRoot: undefined,
+    writable: true,
+  }))
+}
 
-  const absorb = (skill) => {
+async function collectSkillsFor(ctx, workflowId, workflowStore) {
+  const byName = new Map()
+  const workflow = workflowStore?.workflows?.find((entry) => entry.id === workflowId)
+  const isDefault = workflowId === DEFAULT_WORKFLOW_ID
+  const bindings = isDefault ? (await readBindings()).bindings : {}
+  const rank = isDefault ? (await readBindings()).rank : (workflow?.skillRank ?? [])
+
+  const absorb = (skill, precedence = 0) => {
     if (!skill) return
     const previous = byName.get(skill.name)
     if (previous === undefined) {
-      const binding = bindings[skill.name]
+      const binding = isDefault ? bindings[skill.name] : undefined
       byName.set(skill.name, {
         ...skill,
         binding: binding === undefined ? undefined : presentBinding(binding),
+        // Preferred rows win a same-name collision; external skill files keep
+        // ownership over a stray workflow-local file with the same name.
+        _precedence: precedence,
+      })
+      return
+    }
+    if (precedence > (previous._precedence ?? 0)) {
+      byName.set(skill.name, {
+        ...skill,
+        binding: isDefault && bindings[skill.name] !== undefined ? presentBinding(bindings[skill.name]) : undefined,
+        alternates: [...(previous.alternates ?? []), previous.path],
+        _precedence: precedence,
       })
       return
     }
@@ -807,40 +995,76 @@ async function collectSkills(ctx) {
     previous.alternates = [...(previous.alternates ?? []), skill.path]
   }
 
-  for (const entry of projectRoots) {
-    const skills = await scanSkillRoot(entry.root, {
-      scope: 'project',
-      workspace: { path: entry.workspace.path, title: entry.workspace.title },
-      projectRoot: entry.projectRoot,
-    })
-    for (const skill of skills) absorb(skill)
-  }
-  for (const entry of roots) {
-    const skills = await scanSkillRoot(entry.root, { scope: 'global' })
-    for (const skill of skills) absorb({ ...skill, workspaceName: '全局' })
+  if (isDefault) {
+    const { roots, projectRoots } = allSkillRoots(ctx)
+    for (const entry of projectRoots) {
+      const skills = await scanSkillRoot(entry.root, {
+        scope: 'project',
+        workspace: { path: entry.workspace.path, title: entry.workspace.title },
+        projectRoot: entry.projectRoot,
+      })
+      for (const skill of skills) absorb(skill, 3)
+    }
+    for (const entry of roots) {
+      const skills = await scanSkillRoot(entry.root, { scope: 'global' })
+      for (const skill of skills) absorb({ ...skill, workspaceName: '全局' }, 2)
+    }
+
+    // Managed copies back the skills bound to individual conversations.
+    for (const [name, binding] of Object.entries(bindings)) {
+      if (byName.has(name)) continue
+      const file = path.join(managedSkillDir(name), 'SKILL.md')
+      const skill = await readSkillFile(file)
+      if (!skill) continue
+      byName.set(name, {
+        ...skill,
+        scope: 'project',
+        source: 'managed',
+        writable: true,
+        workspacePath: undefined,
+        workspaceName: (binding.workspaces ?? []).map((entry) => entry.title ?? entry.path).join(', '),
+        binding: presentBinding(binding),
+        _precedence: 1,
+      })
+    }
   }
 
-  // Managed copies back the skills bound to individual conversations.
-  for (const [name, binding] of Object.entries(bindings)) {
-    if (byName.has(name)) continue
-    const file = path.join(managedSkillDir(name), 'SKILL.md')
-    const skill = await readSkillFile(file)
-    if (!skill) continue
-    byName.set(name, {
-      ...skill,
-      scope: 'project',
-      source: 'managed',
-      writable: true,
-      workspacePath: undefined,
-      workspaceName: (binding.workspaces ?? []).map((entry) => entry.title ?? entry.path).join(', '),
-      binding: presentBinding(binding),
-    })
-  }
+  for (const skill of await scanWorkflowLocalSkills(workflowId)) absorb(skill, 0)
 
+  for (const skill of byName.values()) delete skill._precedence
   // Base order is deterministic (name, localeCompare) and only then overridden
   // by the stored rank; everything the rank misses stays in base order.
   const base = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name))
-  return applyRank(base, state.rank, (skill) => skill.name)
+  return applyRank(base, rank, (skill) => skill.name)
+}
+
+async function collectSkills(ctx) {
+  const store = await ensureWorkflowStore()
+  return collectSkillsFor(ctx, activeWorkflowId, store)
+}
+
+async function listWorkflowSummaries(ctx, store, activeAgentCount, activeSkillCount) {
+  const rows = []
+  for (const workflow of store.workflows) {
+    const active = workflow.id === activeWorkflowId
+    const agentCount = active
+      ? activeAgentCount
+      : (await readAgentStore(workflow.id)).agents.length
+    const skillCount = active
+      ? activeSkillCount
+      : (await collectSkillsFor(ctx, workflow.id, store)).length
+    rows.push({
+      id: workflow.id,
+      name: workflow.name,
+      description: workflow.description,
+      active,
+      agentCount,
+      skillCount,
+      createdAt: workflow.createdAt,
+      updatedAt: workflow.updatedAt,
+    })
+  }
+  return rows
 }
 
 function presentBinding(binding) {
@@ -861,12 +1085,22 @@ function presentBinding(binding) {
 }
 
 function sessionSkillText(ctx, sessionId) {
-  const bindings = cachedBindings
-  if (bindings === undefined) return ''
+  const bindings = cachedBindings ?? {}
   const parts = []
   let budget = MAX_INJECTED_SKILL_CHARS
+  const names = []
   for (const [name, binding] of Object.entries(bindings)) {
     if (!sessionsOfBinding(binding).includes(sessionId)) continue
+    names.push(name)
+  }
+  // Workflow-local skills are the workflow's own instruction set; every
+  // session of the active workflow receives them, like a workflow-scoped
+  // skill catalog. Legacy global/project/managed bindings only apply to the
+  // default workflow.
+  for (const name of cachedLocalSkillNames) {
+    if (!names.includes(name)) names.push(name)
+  }
+  for (const name of names) {
     const cached = cachedSkillBodies.get(name)
     if (cached === undefined || cached === '') continue
     const header = `## 技能：${name}`
@@ -886,13 +1120,21 @@ function sessionSkillText(ctx, sessionId) {
 /* Cached binding + body snapshots for the synchronous prompt section. */
 let cachedBindings
 let cachedSkillBodies = new Map()
+let cachedLocalSkillNames = []
 
 async function refreshSkillCache(ctx) {
-  const bindings = (await readBindings()).bindings
+  const store = await ensureWorkflowStore()
+  const active = activeWorkflowId
+  const bindings = active === DEFAULT_WORKFLOW_ID ? (await readBindings()).bindings : {}
   const bodies = new Map()
-  for (const skill of await collectSkills(ctx)) bodies.set(skill.name, skill.content)
+  const local = []
+  for (const skill of await collectSkillsFor(ctx, active, store)) {
+    bodies.set(skill.name, skill.content)
+    if (skill.source === 'workflow') local.push(skill.name)
+  }
   cachedBindings = bindings
   cachedSkillBodies = bodies
+  cachedLocalSkillNames = local
 }
 
 /* -------------------------------------------------------------- llm models */
@@ -1295,7 +1537,11 @@ export function apply(ctx) {
 
   const allowedRootsForSkills = () => {
     const { roots, projectRoots } = allSkillRoots(ctx)
-    return [...roots, ...projectRoots].map((entry) => canonicalKey(entry.root))
+    return [
+      ...roots.map((entry) => canonicalKey(entry.root)),
+      ...projectRoots.map((entry) => canonicalKey(entry.root)),
+      canonicalKey(workflowSkillsRoot(activeWorkflowId)),
+    ]
   }
 
   /* --------------------------------------------------------------- routes */
@@ -1306,16 +1552,30 @@ export function apply(ctx) {
       const url = requestUrl(request)
       const fresh = url?.searchParams.get('fresh') === '1'
       const workspaces = listWorkspaces(ctx)
+      const workflowStore = await ensureWorkflowStore()
       const [agentStore, skills, models, sessions] = await Promise.all([
-        readAgentStore(),
-        collectSkills(ctx),
+        readAgentStore(activeWorkflowId),
+        collectSkillsFor(ctx, activeWorkflowId, workflowStore),
         collectModels(ctx, { fresh }),
         listSessions(ctx, workspaces, { fresh }),
       ])
       const agents = agentStore.agents
       currentAgents = agents
+      const workflows = await listWorkflowSummaries(ctx, workflowStore, agents.length, skills.length)
+      const activeWorkflow = workflowStore.workflows.find((workflow) => workflow.id === activeWorkflowId)
       sendJson(request, response, 200, {
         version: 1,
+        workflows,
+        activeWorkflowId,
+        activeWorkflow: activeWorkflow === undefined
+          ? undefined
+          : {
+              id: activeWorkflow.id,
+              name: activeWorkflow.name,
+              description: activeWorkflow.description,
+              isDefault: activeWorkflow.id === DEFAULT_WORKFLOW_ID,
+            },
+        defaultWorkflowId: DEFAULT_WORKFLOW_ID,
         agents,
         skills,
         models,
@@ -1327,6 +1587,8 @@ export function apply(ctx) {
           agentsHome: resolveAgentsHome(),
           store: storeDir(),
           globalSkills: path.join(resolveDshHome(), 'skills'),
+          workflow: workflowDir(activeWorkflowId),
+          workflowSkills: workflowSkillsRoot(activeWorkflowId),
         },
         delegate: {
           tool: TOOL_NAME,
@@ -1497,6 +1759,7 @@ export function apply(ctx) {
 
   const handleReadSkill = async (request, response) => {
     if (!methodAllowed(request, response, ['GET', 'HEAD'])) return
+    await ensureWorkflowStore()
     const url = requestUrl(request)
     const target = url?.searchParams.get('path')
     if (!target) {
@@ -1516,8 +1779,19 @@ export function apply(ctx) {
     sendJson(request, response, 200, skill)
   }
 
+  /** Rebuild every live view after the active workflow changes. */
+  const applyActiveWorkflow = async () => {
+    const store = await ensureWorkflowStore()
+    currentAgents = (await readAgentStore(activeWorkflowId)).agents
+    syncDelegateTool()
+    await refreshSkillCache(ctx)
+    resyncSessionSections()
+    return store
+  }
+
   const handleSaveAgent = async (request, response) => {
     if (!methodAllowed(request, response, ['POST'])) return
+    await ensureWorkflowStore()
     let body
     try {
       body = await readJsonBody(request)
@@ -1555,6 +1829,7 @@ export function apply(ctx) {
 
   const handleArrangeAgents = async (request, response) => {
     if (!methodAllowed(request, response, ['POST'])) return
+    await ensureWorkflowStore()
     let body
     try {
       body = await readJsonBody(request)
@@ -1593,6 +1868,7 @@ export function apply(ctx) {
 
   const handleDeleteAgent = async (request, response) => {
     if (!methodAllowed(request, response, ['POST'])) return
+    await ensureWorkflowStore()
     let body
     try {
       body = await readJsonBody(request)
@@ -1616,6 +1892,265 @@ export function apply(ctx) {
       sendJson(request, response, 200, { agents })
     } catch (error) {
       sendJson(request, response, 500, { error: error instanceof Error ? error.message : 'delete-failed' })
+    }
+  }
+
+  /* ---------------------------------------------------------- workflows */
+
+  const workflowNameTaken = (store, name, exceptId) =>
+    store.workflows.some(
+      (workflow) =>
+        workflow.id !== exceptId &&
+        workflow.name.toLowerCase() === name.toLowerCase(),
+    )
+
+  const handleSaveWorkflow = async (request, response) => {
+    if (!methodAllowed(request, response, ['POST'])) return
+    let body
+    try {
+      body = await readJsonBody(request)
+    } catch (error) {
+      sendJson(request, response, 400, { error: error instanceof Error ? error.message : 'invalid-json' })
+      return
+    }
+    const requestedId = typeof body?.id === 'string' ? body.id : ''
+    const name = workflowDisplayName(body?.name, '')
+    if (name === '') {
+      sendJson(request, response, 400, { error: 'workflow-name-required' })
+      return
+    }
+    const description = String(body?.description ?? '').trim().slice(0, 240)
+    try {
+      const result = await withMutation(async () => {
+        const store = await ensureWorkflowStore()
+        const now = Date.now()
+        let workflow
+        let activated = false
+        if (requestedId !== '') {
+          workflow = store.workflows.find((entry) => entry.id === requestedId)
+          if (workflow === undefined) throw httpError(404, 'workflow-not-found')
+          if (workflowNameTaken(store, name, workflow.id)) throw httpError(409, 'workflow-name-taken')
+          workflow.name = name
+          workflow.description = description
+          workflow.updatedAt = now
+        } else {
+          if (workflowNameTaken(store, name, undefined)) throw httpError(409, 'workflow-name-taken')
+          workflow = {
+            id: newWorkflowId(),
+            name,
+            description,
+            createdAt: now,
+            updatedAt: now,
+            skillRank: [],
+          }
+          store.workflows.push(workflow)
+          if (body?.activate === true) {
+            store.activeId = workflow.id
+            activated = true
+          }
+        }
+        await writeWorkflowStore(store)
+        activeWorkflowId = store.activeId
+        return { workflow, activated }
+      })
+      if (result.activated) await applyActiveWorkflow()
+      sendJson(request, response, 200, {
+        workflow: {
+          id: result.workflow.id,
+          name: result.workflow.name,
+          description: result.workflow.description,
+        },
+        activeWorkflowId,
+      })
+    } catch (error) {
+      const status = Number(error?.status) || 500
+      sendJson(request, response, status, { error: error instanceof Error ? error.message : 'save-failed' })
+    }
+  }
+
+  const handleActivateWorkflow = async (request, response) => {
+    if (!methodAllowed(request, response, ['POST'])) return
+    let body
+    try {
+      body = await readJsonBody(request)
+    } catch (error) {
+      sendJson(request, response, 400, { error: error instanceof Error ? error.message : 'invalid-json' })
+      return
+    }
+    const id = typeof body?.id === 'string' ? body.id : ''
+    if (id === '') {
+      sendJson(request, response, 400, { error: 'workflow-required' })
+      return
+    }
+    try {
+      await withMutation(async () => {
+        const store = await ensureWorkflowStore()
+        if (!store.workflows.some((workflow) => workflow.id === id)) {
+          throw httpError(404, 'workflow-not-found')
+        }
+        if (store.activeId !== id) {
+          store.activeId = id
+          const active = store.workflows.find((workflow) => workflow.id === id)
+          active.updatedAt = Date.now()
+          await writeWorkflowStore(store)
+        }
+        activeWorkflowId = store.activeId
+      })
+      await applyActiveWorkflow()
+      sendJson(request, response, 200, { activeWorkflowId })
+    } catch (error) {
+      const status = Number(error?.status) || 500
+      sendJson(request, response, status, { error: error instanceof Error ? error.message : 'activate-failed' })
+    }
+  }
+
+  const handleDeleteWorkflow = async (request, response) => {
+    if (!methodAllowed(request, response, ['POST'])) return
+    let body
+    try {
+      body = await readJsonBody(request)
+    } catch (error) {
+      sendJson(request, response, 400, { error: error instanceof Error ? error.message : 'invalid-json' })
+      return
+    }
+    const id = typeof body?.id === 'string' ? body.id : ''
+    if (id === DEFAULT_WORKFLOW_ID) {
+      sendJson(request, response, 400, { error: 'default-workflow-immutable' })
+      return
+    }
+    try {
+      await withMutation(async () => {
+        const store = await ensureWorkflowStore()
+        if (!store.workflows.some((workflow) => workflow.id === id)) {
+          throw httpError(404, 'workflow-not-found')
+        }
+        if (store.workflows.length <= 1) throw httpError(400, 'last-workflow')
+        store.workflows = store.workflows.filter((workflow) => workflow.id !== id)
+        if (store.activeId === id) store.activeId = DEFAULT_WORKFLOW_ID
+        await writeWorkflowStore(store)
+        activeWorkflowId = store.activeId
+        await fs.rm(workflowDir(id), { recursive: true, force: true })
+      })
+      await applyActiveWorkflow()
+      sendJson(request, response, 200, { activeWorkflowId })
+    } catch (error) {
+      const status = Number(error?.status) || 500
+      sendJson(request, response, status, { error: error instanceof Error ? error.message : 'delete-failed' })
+    }
+  }
+
+  const handleCopyWorkflowItem = async (request, response) => {
+    if (!methodAllowed(request, response, ['POST'])) return
+    let body
+    try {
+      body = await readJsonBody(request)
+    } catch (error) {
+      sendJson(request, response, 400, { error: error instanceof Error ? error.message : 'invalid-json' })
+      return
+    }
+    const kind = body?.kind === 'skill' ? 'skill' : body?.kind === 'agent' ? 'agent' : ''
+    const sourceId = typeof body?.sourceWorkflowId === 'string' ? body.sourceWorkflowId : ''
+    const targetId = typeof body?.targetWorkflowId === 'string' ? body.targetWorkflowId : ''
+    if (kind === '') {
+      sendJson(request, response, 400, { error: 'copy-kind-required' })
+      return
+    }
+    if (sourceId === '' || targetId === '') {
+      sendJson(request, response, 400, { error: 'workflow-required' })
+      return
+    }
+    if (sourceId === targetId) {
+      sendJson(request, response, 400, { error: 'copy-same-workflow' })
+      return
+    }
+    try {
+      const result = await withMutation(async () => {
+        const store = await ensureWorkflowStore()
+        const source = store.workflows.find((workflow) => workflow.id === sourceId)
+        const target = store.workflows.find((workflow) => workflow.id === targetId)
+        if (source === undefined || target === undefined) throw httpError(404, 'workflow-not-found')
+        const now = Date.now()
+        let copyName
+        let copyId
+        if (kind === 'agent') {
+          const sourceStore = await readAgentStore(sourceId)
+          const wanted = typeof body?.id === 'string' ? body.id : ''
+          const sourceAgent = sourceStore.agents.find((agent) =>
+            wanted !== '' ? agent.id === wanted : agent.name === String(body?.name ?? ''),
+          )
+          if (sourceAgent === undefined) throw httpError(404, 'agent-not-found')
+          const targetStore = await readAgentStore(targetId)
+          copyName = nextCopyName(
+            sourceAgent.name,
+            targetStore.agents.map((agent) => agent.name),
+            MAX_AGENT_NAME,
+            (value) => normalizeAgentName(value),
+          )
+          const suffix = copyName.startsWith(sourceAgent.name) ? copyName.slice(sourceAgent.name.length) : ''
+          const customDisplay = sourceAgent.displayName && sourceAgent.displayName !== sourceAgent.name
+          copyId = `agent_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+          const copied = {
+            ...sourceAgent,
+            id: copyId,
+            name: copyName,
+            displayName: customDisplay ? `${sourceAgent.displayName}${suffix}`.trim().slice(0, 120) : copyName,
+            createdAt: now,
+            updatedAt: now,
+          }
+          targetStore.agents.push(copied)
+          await writeAgentStore(
+            targetStore.agents,
+            appendRankKey(targetStore.rank, copyId),
+            targetId,
+          )
+        } else {
+          const sourceSkills = await collectSkillsFor(ctx, sourceId, store)
+          const wanted = normalizeSkillName(body?.name)
+          const sourceSkill = sourceSkills.find((skill) => skill.name === wanted)
+          if (sourceSkill === undefined) throw httpError(404, 'skill-not-found')
+          const targetSkills = await collectSkillsFor(ctx, targetId, store)
+          copyName = nextCopyName(
+            sourceSkill.name,
+            targetSkills.map((skill) => skill.name),
+            63,
+            (value) => normalizeSkillName(value),
+          )
+          const text = renderSkillFile({
+            name: copyName,
+            description: sourceSkill.description,
+            whenToUse: sourceSkill.whenToUse ?? '',
+            content: sourceSkill.content,
+          })
+          if (Buffer.byteLength(text, 'utf8') > MAX_SKILL_BYTES) throw httpError(400, 'skill-too-large')
+          const file = path.join(workflowSkillsRoot(targetId), copyName, 'SKILL.md')
+          await fs.mkdir(path.dirname(file), { recursive: true })
+          await fs.writeFile(file, text, 'utf8')
+          const currentNames = targetSkills.map((skill) => skill.name).sort((a, b) => a.localeCompare(b))
+          if (targetId === DEFAULT_WORKFLOW_ID) {
+            const bindings = await readBindings()
+            bindings.rank = appendRankKey(normalizeRank(bindings.rank, currentNames), copyName)
+            await writeBindings(bindings)
+          } else {
+            target.skillRank = appendRankKey(normalizeRank(target.skillRank, currentNames), copyName)
+          }
+        }
+        target.updatedAt = now
+        await writeWorkflowStore(store)
+        activeWorkflowId = store.activeId
+        return {
+          kind,
+          name: copyName,
+          ...(copyId === undefined ? {} : { id: copyId }),
+          targetWorkflowId: targetId,
+          targetWorkflowName: target.name,
+        }
+      })
+      if (targetId === activeWorkflowId) await applyActiveWorkflow()
+      sendJson(request, response, 200, result)
+    } catch (error) {
+      const status = Number(error?.status) || 500
+      logWarn(`workflow copy failed: ${error instanceof Error ? error.message : String(error)}`)
+      sendJson(request, response, status, { error: error instanceof Error ? error.message : 'copy-failed' })
     }
   }
 
@@ -1650,6 +2185,7 @@ export function apply(ctx) {
 
   const handleSaveSkill = async (request, response) => {
     if (!methodAllowed(request, response, ['POST'])) return
+    await ensureWorkflowStore()
     let body
     try {
       body = await readJsonBody(request)
@@ -1670,12 +2206,61 @@ export function apply(ctx) {
         throw httpError(400, 'when-to-use-too-long')
       }
       const content = String(body.content ?? '')
-      const scope = body.scope === 'project' ? 'project' : 'global'
+      const workflowId = activeWorkflowId
+      const requestedScope = body.scope === 'project' ? 'project' : body.scope === 'workflow' ? 'workflow' : 'global'
+      // A non-default workflow owns only workflow-local copies; the default
+      // workflow keeps the historical global/project/managed placements.
+      const scope = workflowId !== DEFAULT_WORKFLOW_ID || requestedScope === 'workflow'
+        ? 'workflow'
+        : requestedScope
       const originalName = normalizeSkillName(body.originalName)
       const text = renderSkillFile({ name, description, whenToUse, content })
       // `readSkillFile` drops anything above this limit, so refuse to write a
       // skill the model could never discover.
       if (Buffer.byteLength(text, 'utf8') > MAX_SKILL_BYTES) throw httpError(400, 'skill-too-large')
+
+      if (scope === 'workflow') {
+        const result = await withMutation(async () => {
+          const store = await ensureWorkflowStore()
+          const currentSkills = await collectSkillsFor(ctx, workflowId, store)
+          const currentNames = currentSkills
+            .map((skill) => skill.name)
+            .sort((left, right) => left.localeCompare(right))
+          if (originalName !== name && currentSkills.some((skill) => skill.name === name)) {
+            throw httpError(409, 'duplicate-skill')
+          }
+          const file = path.join(workflowSkillsRoot(workflowId), name, 'SKILL.md')
+          await fs.mkdir(path.dirname(file), { recursive: true })
+          await fs.writeFile(file, text, 'utf8')
+          if (originalName !== '' && originalName !== name) {
+            const previousFile = path.join(workflowSkillsRoot(workflowId), originalName, 'SKILL.md')
+            if (await fileExists(previousFile)) {
+              await fs.rm(path.dirname(previousFile), { recursive: true, force: true })
+            }
+          }
+          const rename = originalName !== '' && originalName !== name
+          if (workflowId === DEFAULT_WORKFLOW_ID) {
+            const bindings = await readBindings()
+            let rank = normalizeRank(bindings.rank, currentNames)
+            rank = rename ? replaceRankKey(rank, originalName, name) : appendRankKey(rank, name)
+            bindings.rank = rank
+            await writeBindings(bindings)
+          } else {
+            const workflow = store.workflows.find((entry) => entry.id === workflowId)
+            let rank = normalizeRank(workflow.skillRank, currentNames)
+            rank = rename ? replaceRankKey(rank, originalName, name) : appendRankKey(rank, name)
+            workflow.skillRank = rank
+            workflow.updatedAt = Date.now()
+            await writeWorkflowStore(store)
+          }
+          return { name, files: [file] }
+        })
+        await refreshSkillCache(ctx)
+        resyncSessionSections()
+        sendJson(request, response, 200, { ...result, skills: await collectSkills(ctx) })
+        return
+      }
+
       const workspaces = listWorkspaces(ctx)
       const knownWorkspace = new Map(
         workspaces.map((workspace) => [canonicalKey(workspace.path), workspace]),
@@ -1784,6 +2369,7 @@ export function apply(ctx) {
 
   const handleDeleteSkill = async (request, response) => {
     if (!methodAllowed(request, response, ['POST'])) return
+    await ensureWorkflowStore()
     let body
     try {
       body = await readJsonBody(request)
@@ -1794,6 +2380,48 @@ export function apply(ctx) {
     const name = normalizeSkillName(body.name)
     const explicitPath = typeof body.path === 'string' && body.path.trim() !== '' ? path.resolve(body.path) : ''
     try {
+      const workflowId = activeWorkflowId
+      const localRoot = workflowSkillsRoot(workflowId)
+      const localRootKey = canonicalKey(localRoot)
+      const currentSkills = await collectSkills(ctx)
+      const currentSkill = currentSkills.find((skill) => skill.name === name)
+      const localPathInside = explicitPath !== '' && isInsideAny(explicitPath, [localRootKey])
+      const isLocal = currentSkill?.source === 'workflow' || localPathInside
+      if (isLocal) {
+        const removed = await withMutation(async () => {
+          const store = await ensureWorkflowStore()
+          const namesBefore = (await collectSkillsFor(ctx, workflowId, store))
+            .map((skill) => skill.name)
+            .sort((left, right) => left.localeCompare(right))
+          const targets = new Set()
+          const candidate = explicitPath !== '' && localPathInside
+            ? explicitPath
+            : path.join(localRoot, name, 'SKILL.md')
+          if (isInsideAny(candidate, [localRootKey]) && isSkillFileTarget(candidate, name)) {
+            targets.add(candidate)
+          }
+          if (workflowId === DEFAULT_WORKFLOW_ID) {
+            const bindings = await readBindings()
+            bindings.rank = dropRankKey(normalizeRank(bindings.rank, namesBefore), name)
+            await writeBindings(bindings)
+          } else {
+            const workflow = store.workflows.find((entry) => entry.id === workflowId)
+            workflow.skillRank = dropRankKey(normalizeRank(workflow.skillRank, namesBefore), name)
+            workflow.updatedAt = Date.now()
+            await writeWorkflowStore(store)
+          }
+          await removeFiles([...targets])
+          return [...targets]
+        })
+        await refreshSkillCache(ctx)
+        resyncSessionSections()
+        sendJson(request, response, 200, { removed, skills: await collectSkills(ctx) })
+        return
+      }
+      if (workflowId !== DEFAULT_WORKFLOW_ID) {
+        throw httpError(404, 'skill-not-found')
+      }
+
       const removed = await withMutation(async () => {
         const state = await readBindings()
         const binding = name !== '' ? state.bindings[name] : undefined
@@ -1831,6 +2459,7 @@ export function apply(ctx) {
 
   const handleArrangeSkills = async (request, response) => {
     if (!methodAllowed(request, response, ['POST'])) return
+    await ensureWorkflowStore()
     let body
     try {
       body = await readJsonBody(request)
@@ -1844,8 +2473,9 @@ export function apply(ctx) {
         throw httpError(400, 'invalid-arrangement')
       }
       const skills = await withMutation(async () => {
-        const state = await readBindings()
-        const current = (await collectSkills(ctx)).map((skill) => skill.name)
+        const store = await ensureWorkflowStore()
+        const workflowId = activeWorkflowId
+        const current = (await collectSkillsFor(ctx, workflowId, store)).map((skill) => skill.name)
         if (names.length !== current.length) throw httpError(400, 'invalid-arrangement')
         const known = new Set(current)
         const seen = new Set()
@@ -1853,9 +2483,17 @@ export function apply(ctx) {
           if (seen.has(name) || !known.has(name)) throw httpError(400, 'invalid-arrangement')
           seen.add(name)
         }
-        state.rank = names.slice()
-        await writeBindings(state)
-        return collectSkills(ctx)
+        if (workflowId === DEFAULT_WORKFLOW_ID) {
+          const state = await readBindings()
+          state.rank = names.slice()
+          await writeBindings(state)
+        } else {
+          const workflow = store.workflows.find((entry) => entry.id === workflowId)
+          workflow.skillRank = names.slice()
+          workflow.updatedAt = Date.now()
+          await writeWorkflowStore(store)
+        }
+        return collectSkillsFor(ctx, workflowId, store)
       })
       sendJson(request, response, 200, { skills })
     } catch (error) {
@@ -1898,6 +2536,10 @@ export function apply(ctx) {
         webServer.register({ kind: 'exact', path: SKILL_SAVE_ROUTE, handler: fenced(handleSaveSkill) }),
         webServer.register({ kind: 'exact', path: SKILL_DELETE_ROUTE, handler: fenced(handleDeleteSkill) }),
         webServer.register({ kind: 'exact', path: SKILL_ARRANGE_ROUTE, handler: fenced(handleArrangeSkills) }),
+        webServer.register({ kind: 'exact', path: WORKFLOW_SAVE_ROUTE, handler: fenced(handleSaveWorkflow) }),
+        webServer.register({ kind: 'exact', path: WORKFLOW_ACTIVATE_ROUTE, handler: fenced(handleActivateWorkflow) }),
+        webServer.register({ kind: 'exact', path: WORKFLOW_DELETE_ROUTE, handler: fenced(handleDeleteWorkflow) }),
+        webServer.register({ kind: 'exact', path: WORKFLOW_COPY_ROUTE, handler: fenced(handleCopyWorkflowItem) }),
       ]
       return () => {
         for (const dispose of disposers.splice(0)) {
@@ -2256,7 +2898,9 @@ export function apply(ctx) {
     const allSkills = await collectSkills(ctx)
     const selected = definition.skills
       .map((name) => allSkills.find((skill) => skill.name === name))
-      .filter((skill) => skill !== undefined)
+      // Workflow-local skills are already delivered to every session through
+      // the active workflow's prompt section; do not inject them twice.
+      .filter((skill) => skill !== undefined && skill.source !== 'workflow')
 
     const prompt = buildChildPrompt({ agent: definition, skills: selected, task })
 
@@ -2493,6 +3137,7 @@ export function apply(ctx) {
   /* -------------------------------------------------------------- startup */
 
   void (async () => {
+    await ensureWorkflowStore()
     currentAgents = (await readAgentStore()).agents
     await loadChildRules()
     resyncChildRestrictions()

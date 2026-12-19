@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Agent & Skill",
-    "description": "Build your own subagents and skills from the sidebar, then call any subagent by name in a conversation."
+    "description": "Build your own subagents and skills from the sidebar, call any subagent by name in a conversation, and switch complete agent + skill sets with workflows."
   },
   "panel": {
     "title": "Agent & Skill",
