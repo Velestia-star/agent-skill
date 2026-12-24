@@ -2302,3 +2302,116 @@ test('workflow-local skills are injected into active workflow sessions and remov
   }
   assert.ok(target.id)
 })
+
+test('workflow CI gates persist per workflow, validate length, and inject into active sessions', async (t) => {
+  const box = await isolatedHarness(t)
+  let section
+  const fakeAgent = {
+    id: 'session-wf-ci',
+    ctx: {
+      get: (service) =>
+        service === 'systemPrompt'
+          ? {
+              section(definition) {
+                section = definition
+                return () => {
+                  section = undefined
+                }
+              },
+            }
+          : undefined,
+      effect: (fn) => {
+        const dispose = fn()
+        return typeof dispose === 'function' ? dispose : () => {}
+      },
+    },
+  }
+  const originalList = box.services.agents.list
+  box.services.agents.list = () => [fakeAgent]
+  try {
+    const created = await post(box.state, ROUTES.workflowSave, {
+      name: 'Gated Flow',
+      description: 'Workflow with gate.',
+      activate: true,
+      ciGate: '  npm run typecheck\r\nnpm test\r\nnpm run build  ',
+    })
+    assert.equal(created.status, 200)
+    const id = created.json.workflow.id
+    const expectedGate = 'npm run typecheck\nnpm test\nnpm run build'
+    assert.equal(created.json.workflow.ciGate, expectedGate)
+
+    let state = await call(box.state, ROUTES.state)
+    assert.equal(state.json.activeWorkflow.ciGate, expectedGate)
+    assert.equal(state.json.workflows.find((workflow) => workflow.id === id).ciGate, expectedGate)
+    assert.equal(state.json.workflows.find((workflow) => workflow.id === 'default').ciGate, '')
+    assert.ok(section, 'session section registered for the workflow gate')
+    assert.match(section.text(), /工作流 CI 门禁/)
+    assert.match(section.text(), /Gated Flow/)
+    assert.match(section.text(), /npm run typecheck/)
+    assert.match(section.text(), /npm run build/)
+
+    // Editing a workflow without ciGate keeps the existing gate.
+    const renamed = await post(box.state, ROUTES.workflowSave, {
+      id,
+      name: 'Gated Flow 2',
+      description: 'Renamed.',
+    })
+    assert.equal(renamed.status, 200)
+    assert.equal(renamed.json.workflow.ciGate, expectedGate)
+    assert.match(section.text(), /Gated Flow 2/)
+    assert.equal(
+      (await call(box.state, ROUTES.state)).json.activeWorkflow.ciGate,
+      expectedGate,
+    )
+
+    // Switching to the default workflow removes the gate section.
+    await post(box.state, ROUTES.workflowActivate, { id: 'default' })
+    assert.equal(section, undefined)
+    await post(box.state, ROUTES.workflowActivate, { id })
+    assert.ok(section)
+    assert.match(section.text(), /npm run build/)
+
+    // Editing the active workflow's gate refreshes the live prompt section.
+    const edited = await post(box.state, ROUTES.workflowSave, {
+      id,
+      name: 'Gated Flow 2',
+      ciGate: 'echo gate-v2',
+    })
+    assert.equal(edited.status, 200)
+    assert.equal(edited.json.workflow.ciGate, 'echo gate-v2')
+    assert.match(section.text(), /echo gate-v2/)
+    assert.doesNotMatch(section.text(), /npm test/)
+
+    // Over-limit and non-string values are rejected without touching the store.
+    const tooLong = await post(box.state, ROUTES.workflowSave, {
+      id,
+      name: 'Gated Flow 2',
+      ciGate: 'x'.repeat(8001),
+    })
+    assert.equal(tooLong.status, 400)
+    assert.equal(tooLong.json.error, 'workflow-ci-too-long')
+    const invalid = await post(box.state, ROUTES.workflowSave, {
+      id,
+      name: 'Gated Flow 2',
+      ciGate: 42,
+    })
+    assert.equal(invalid.status, 400)
+    assert.equal(invalid.json.error, 'workflow-ci-invalid')
+    state = await call(box.state, ROUTES.state)
+    assert.equal(state.json.activeWorkflow.ciGate, 'echo gate-v2')
+
+    // An explicit empty string clears the gate and drops the prompt section.
+    const cleared = await post(box.state, ROUTES.workflowSave, {
+      id,
+      name: 'Gated Flow 2',
+      ciGate: '',
+    })
+    assert.equal(cleared.status, 200)
+    assert.equal(cleared.json.workflow.ciGate, '')
+    assert.equal(section, undefined)
+    state = await call(box.state, ROUTES.state)
+    assert.equal(state.json.activeWorkflow.ciGate, '')
+  } finally {
+    box.services.agents.list = originalList
+  }
+})

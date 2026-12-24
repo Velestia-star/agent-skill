@@ -69,6 +69,7 @@ const MAX_BODY_BYTES = 512 * 1024
 const MAX_SKILL_BYTES = 48 * 1024
 const MAX_SKILL_DESCRIPTION_BYTES = 4_000
 const MAX_INJECTED_SKILL_CHARS = 24_000
+const MAX_WORKFLOW_CI_CHARS = 8_000
 const MAX_AGENT_NAME = 48
 const MAX_LISTED_SESSIONS = 400
 const MAX_TITLED_SESSIONS = 200
@@ -788,6 +789,12 @@ function workflowDisplayName(value, fallback) {
   return text === '' ? fallback : text
 }
 
+function normalizeWorkflowCiGate(value) {
+  return String(value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .trim()
+}
+
 function normalizeWorkflowEntry(raw, now = Date.now()) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   let id
@@ -801,6 +808,7 @@ function normalizeWorkflowEntry(raw, now = Date.now()) {
     description: String(raw.description ?? '').trim().slice(0, 240),
     createdAt,
     updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : createdAt,
+    ciGate: normalizeWorkflowCiGate(raw.ciGate).slice(0, MAX_WORKFLOW_CI_CHARS),
     skillRank: Array.isArray(raw.skillRank)
       ? [...new Set(raw.skillRank.map(String).filter((name) => name !== ''))]
       : [],
@@ -1082,6 +1090,7 @@ async function listWorkflowSummaries(ctx, store, activeAgentCount, activeSkillCo
         active,
         agentCount,
         skillCount,
+        ciGate: workflow.ciGate,
         createdAt: workflow.createdAt,
         updatedAt: workflow.updatedAt,
       }
@@ -1143,10 +1152,13 @@ function sessionSkillText(ctx, sessionId) {
 let cachedBindings
 let cachedSkillBodies = new Map()
 let cachedLocalSkillNames = []
+let cachedWorkflowCiGate = ''
+let cachedWorkflowName = ''
 
 async function refreshSkillCache(ctx) {
   const store = await ensureWorkflowStore()
   const active = activeWorkflowId
+  const workflow = store.workflows.find((entry) => entry.id === active)
   const bindings = active === DEFAULT_WORKFLOW_ID ? (await readBindings()).bindings : {}
   const bodies = new Map()
   const local = []
@@ -1157,6 +1169,8 @@ async function refreshSkillCache(ctx) {
   cachedBindings = bindings
   cachedSkillBodies = bodies
   cachedLocalSkillNames = local
+  cachedWorkflowCiGate = workflow?.ciGate ?? ''
+  cachedWorkflowName = workflow?.name ?? ''
 }
 
 /* -------------------------------------------------------------- llm models */
@@ -1646,6 +1660,7 @@ export function apply(ctx) {
               id: activeWorkflow.id,
               name: activeWorkflow.name,
               description: activeWorkflow.description,
+              ciGate: activeWorkflow.ciGate ?? '',
               isDefault: activeWorkflow.id === DEFAULT_WORKFLOW_ID,
             },
         defaultWorkflowId: DEFAULT_WORKFLOW_ID,
@@ -1997,6 +2012,18 @@ export function apply(ctx) {
       return
     }
     const description = String(body?.description ?? '').trim().slice(0, 240)
+    let ciGate
+    if (body !== null && typeof body === 'object' && Object.hasOwn(body, 'ciGate')) {
+      if (typeof body.ciGate !== 'string') {
+        sendJson(request, response, 400, { error: 'workflow-ci-invalid' })
+        return
+      }
+      ciGate = normalizeWorkflowCiGate(body.ciGate)
+      if (ciGate.length > MAX_WORKFLOW_CI_CHARS) {
+        sendJson(request, response, 400, { error: 'workflow-ci-too-long' })
+        return
+      }
+    }
     try {
       const result = await withMutation(async () => {
         const store = await ensureWorkflowStore()
@@ -2009,6 +2036,7 @@ export function apply(ctx) {
           if (workflowNameTaken(store, name, workflow.id)) throw httpError(409, 'workflow-name-taken')
           workflow.name = name
           workflow.description = description
+          if (ciGate !== undefined) workflow.ciGate = ciGate
           workflow.updatedAt = now
         } else {
           if (workflowNameTaken(store, name, undefined)) throw httpError(409, 'workflow-name-taken')
@@ -2018,6 +2046,7 @@ export function apply(ctx) {
             description,
             createdAt: now,
             updatedAt: now,
+            ciGate: ciGate ?? '',
             skillRank: [],
           }
           store.workflows.push(workflow)
@@ -2030,12 +2059,13 @@ export function apply(ctx) {
         activeWorkflowId = store.activeId
         return { workflow, activated }
       })
-      if (result.activated) await applyActiveWorkflow()
+      if (result.activated || result.workflow.id === activeWorkflowId) await applyActiveWorkflow()
       sendJson(request, response, 200, {
         workflow: {
           id: result.workflow.id,
           name: result.workflow.name,
           description: result.workflow.description,
+          ciGate: result.workflow.ciGate ?? '',
         },
         activeWorkflowId,
       })
@@ -2637,7 +2667,18 @@ export function apply(ctx) {
   const sessionSectionBody = (agent) => {
     const id = agent?.id ?? agent?.session?.id
     if (typeof id !== 'string' || id === '') return ''
-    return sessionSkillText(ctx, id)
+    const parts = []
+    if (cachedWorkflowCiGate !== '') {
+      parts.push([
+        '# 工作流 CI 门禁（必须遵守）',
+        `本会话属于工作流「${cachedWorkflowName || '未命名'}」。以下是该工作流的 CI 门禁，在声称完成、提交评审、合并或发布之前必须逐条落实：涉及命令的必须实际执行，并附上命令原文、完整输出和退出码；未通过或未执行不得宣称完成；无法执行时写明缺什么条件。`,
+        '',
+        cachedWorkflowCiGate,
+      ].join('\n'))
+    }
+    const skills = sessionSkillText(ctx, id)
+    if (skills !== '') parts.push(skills)
+    return parts.join('\n\n---\n\n')
   }
 
   const dropSessionSection = (agentId) => {

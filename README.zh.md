@@ -22,6 +22,7 @@ DeepSeek Harness 的侧栏插件：自己造**子智能体**和**技能**，然�
   - **子智能体**复制为独立定义：新 id、自动唯一名称（重名追加 `-2`、`-3`）。引用的技能**不会**自动复制，目标里缺的技能会在卡片上显示 `⚠`。
   - **技能**在目标工作流自己的技能目录里生成一份独立 `SKILL.md` 副本（保留描述与正文；重名追加 `-2`、`-3`）。之后改任意一边都不会同步另一边。
 - **工作流本地技能**：非默认工作流只列出自己的本地技能；在那里新建、复制、编辑技能都写到 `workflows/<id>/skills/`。默认工作流保留原来的全局/项目/托管新建方式，复制进默认工作流的技能则成为工作流本地副本。所有本地技能都会注入当前工作流的每个对话（共用 24 000 字符提示预算），切换工作流时实时刷新已有会话。全局/项目技能本身仍在 DSH 的原生技能目录里，模型仍可能发现当前工作流之外的这类技能：本地注入是按工作流隔离数据，不是文件系统沙箱。
+- **CI 门禁**：每个工作流都可以在「编辑工作流」里写一段 CI 门禁（`ciGate`，上限 8 000 字符，可每行一条命令或规则）。当前工作流的门禁会作为独立的提示词段落注入该工作流的所有会话和子智能体：在声称完成、提交评审、合并或发布前必须逐条落实，涉及命令的要实际执行并附上命令原文、完整输出和退出码。切换工作流或修改当前工作流的门禁时，已有会话会立即刷新提示词。门禁是提示词约束，不是插件自动执行的进程；需要执行命令的会话仍要具备相应工具。
 
 ## 依赖
 
@@ -104,7 +105,7 @@ dsh plugin install /absolute/path/to/dsh-agent-skill
 
 | 数据 | 位置 |
 |---|---|
-| 工作流元数据 | `<dshHome>/agent-skill/workflows.json` —— `{ "version": 1, "activeId": "default", "workflows": [{ "id", "name", "description", "skillRank", … }] }` |
+| 工作流元数据 | `<dshHome>/agent-skill/workflows.json` —— `{ "version": 1, "activeId": "default", "workflows": [{ "id", "name", "description", "ciGate", "skillRank", … }] }` |
 | 默认工作流的子智能体定义 | `<dshHome>/agent-skill/agents.json` —— `{ "version": 1, "agents": [...], "rank": [agentId, …] }`，`rank` 是顶层展示顺序，每次写盘时 `agents` 数组本身也会按这个顺序重排 |
 | 其他工作流的子智能体定义 | `<dshHome>/agent-skill/workflows/<工作流 id>/agents.json` —— 结构相同 |
 | 工作流本地技能 | `<dshHome>/agent-skill/workflows/<工作流 id>/skills/<技能名>/SKILL.md`（包括复制进默认工作流的技能） |
@@ -139,7 +140,7 @@ dsh plugin install /absolute/path/to/dsh-agent-skill
 | `POST` | `/api/dsh-agent-skill/skills/save` | 写入技能及其绑定 |
 | `POST` | `/api/dsh-agent-skill/skills/delete` | 删除技能与插件为它写过的文件 |
 | `POST` | `/api/dsh-agent-skill/skills/arrange` | 保存技能顺序（`{ names }`，当前全部技能名的一个完整排列；载荷不合法返回 `400 invalid-arrangement`，其他 HTTP 方法返回 `405`） |
-| `POST` | `/api/dsh-agent-skill/workflows/save` | 新建（`{ name, description?, activate? }`）或重命名/改说明（`{ id, name, description? }`）工作流 |
+| `POST` | `/api/dsh-agent-skill/workflows/save` | 新建（`{ name, description?, ciGate?, activate? }`）或重命名/改说明/改门禁（`{ id, name, description?, ciGate? }`）工作流；`ciGate` 省略时保留原值，传空字符串清空 |
 | `POST` | `/api/dsh-agent-skill/workflows/activate` | 把 `{ id }` 设为全局当前工作流 |
 | `POST` | `/api/dsh-agent-skill/workflows/delete` | 删除一个非默认工作流（`{ id }`）及其本地数据 |
 | `POST` | `/api/dsh-agent-skill/workflows/copy` | 复制到另一个工作流：`{ kind: "agent", sourceWorkflowId, targetWorkflowId, id }` 或 `{ kind: "skill", sourceWorkflowId, targetWorkflowId, name }` |

@@ -228,6 +228,10 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
       'workflow.namePlaceholder': '例如：视频制作、后端开发',
       'workflow.description': '说明',
       'workflow.descriptionPlaceholder': '可选：这个工作流适合做什么',
+      'workflow.ciGate': 'CI 门禁',
+      'workflow.ciGatePlaceholder': '每行一条命令或一段规则，例如：\nnpm run typecheck\nnpm test\nnpm run build',
+      'workflow.ciGateHint': '本工作流所有会话共享；声称完成、提交评审前必须逐条落实并附命令与退出码',
+      'workflow.ciBadge': 'CI 门禁',
       'workflow.newTitle': '新建工作流',
       'workflow.editTitle': '编辑工作流',
       'workflow.deleteTitle': '删除工作流',
@@ -289,6 +293,8 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
       'error.workflow-name-taken': '已有同名工作流。',
       'error.workflow-not-found': '工作流不存在，刷新后重试。',
       'error.workflow-required': '请选择工作流。',
+      'error.workflow-ci-invalid': 'CI 门禁内容格式不对。',
+      'error.workflow-ci-too-long': 'CI 门禁内容太长（上限 8000 字符）。',
       'error.default-workflow-immutable': '默认工作流不能删除。',
       'error.last-workflow': '至少要保留一个工作流。',
       'error.copy-same-workflow': '不能复制到同一个工作流。',
@@ -464,6 +470,10 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
       'workflow.namePlaceholder': 'e.g. Video production, Backend',
       'workflow.description': 'Description',
       'workflow.descriptionPlaceholder': 'Optional: what this workflow is for',
+      'workflow.ciGate': 'CI gate',
+      'workflow.ciGatePlaceholder': 'One command or rule per line, e.g.:\nnpm run typecheck\nnpm test\nnpm run build',
+      'workflow.ciGateHint': 'Shared by every session in this workflow; each item must be satisfied with command and exit code before claiming completion',
+      'workflow.ciBadge': 'CI gate',
       'workflow.newTitle': 'New workflow',
       'workflow.editTitle': 'Edit workflow',
       'workflow.deleteTitle': 'Delete workflow',
@@ -525,6 +535,8 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
       'error.workflow-name-taken': 'A workflow with that name already exists.',
       'error.workflow-not-found': 'Workflow not found; refresh and retry.',
       'error.workflow-required': 'Choose a workflow.',
+      'error.workflow-ci-invalid': 'CI gate must be text.',
+      'error.workflow-ci-too-long': 'CI gate is too long (limit 8000 characters).',
       'error.default-workflow-immutable': 'The default workflow cannot be deleted.',
       'error.last-workflow': 'Keep at least one workflow.',
       'error.copy-same-workflow': 'Cannot copy into the same workflow.',
@@ -2562,6 +2574,9 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
                   { className: 'asa-workflow-name-row' },
                   h('span', { className: 'asa-workflow-name' }, workflow.name),
                   workflow.active ? h(Badge, { tone: 'brand' }, t('workflow.active')) : null,
+                  String(workflow.ciGate ?? '').trim() !== ''
+                    ? h(Badge, { tone: 'brand' }, t('workflow.ciBadge'))
+                    : null,
                 ),
                 workflow.description
                   ? h('span', { className: 'asa-workflow-desc' }, workflow.description)
@@ -2630,6 +2645,17 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
               rows: 3,
               placeholder: t('workflow.descriptionPlaceholder'),
               onChange: (value) => onChange({ ...dialog, description: value }),
+            }),
+          ),
+          h(
+            Field,
+            { label: t('workflow.ciGate'), hint: t('workflow.ciGateHint') },
+            h(TextArea, {
+              value: dialog.ciGate ?? '',
+              rows: 6,
+              mono: true,
+              placeholder: t('workflow.ciGatePlaceholder'),
+              onChange: (value) => onChange({ ...dialog, ciGate: value }),
             }),
           ),
           h(
@@ -3551,6 +3577,7 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
               ...(editing ? { id: workflowDialog.id } : { activate: true }),
               name,
               description: String(workflowDialog.description ?? ''),
+              ciGate: String(workflowDialog.ciGate ?? ''),
             })
             if (!mountedRef.current) return
             setWorkflowDialog(null)
@@ -3677,7 +3704,7 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
         onNew: () => {
           if (sortRef.current !== null) return
           setWorkflowError(null)
-          setWorkflowDialog({ name: '', description: '' })
+          setWorkflowDialog({ name: '', description: '', ciGate: '' })
         },
         onEdit: (workflow) => {
           if (sortRef.current !== null) return
@@ -3686,6 +3713,7 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
             id: workflow.id,
             name: workflow.name,
             description: workflow.description ?? '',
+            ciGate: workflow.ciGate ?? '',
           })
         },
         onDelete: (workflow) => {

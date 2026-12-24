@@ -22,6 +22,7 @@ The overview strip at the top of the panel switches between **workflows**. A wor
   - An **agent** is copied as an independent definition with a new id and a unique name (collisions get `-2`, `-3`). Referenced skills are **not** copied; a skill missing in the target is marked `⚠` on the copied card.
   - A **skill** is copied as an independent `SKILL.md` in the target workflow's own skill folder (same description and body; collisions get `-2`, `-3`). Editing either copy never changes the other.
 - **Workflow-local skills** — a non-default workflow lists only its own local skills. New skills, copies and edits there go to `workflows/<id>/skills/`. The default workflow keeps global/project/managed creation as before, while skills copied into it become workflow-local. Every local skill is injected into all sessions of the active workflow (within the same 24 000-character prompt budget), and live sessions are updated when the workflow switches. Native global/project skills still exist in the DSH skill catalog, so the model may still discover those outside the active workflow: local delivery is scoped and isolated for workflow data, not a filesystem sandbox.
+- **CI gate** — every workflow can carry a CI gate written from **Edit workflow** (`ciGate`, up to 8 000 characters; one command or rule per line). The active workflow's gate is injected as its own prompt section into every session and subagent of that workflow: before claiming completion, submitting for review, merging or releasing, each item must be satisfied, and command items must actually run with the command, complete output and exit code included. Switching workflows or editing the active workflow's gate refreshes live sessions immediately. The gate is a prompt-level constraint, not a process the plugin runs automatically; a session still needs the tools to execute the commands.
 
 ## Requirements
 
@@ -104,7 +105,7 @@ In the subagent editor pick the skills under **Skills**. At delegation time the 
 
 | Data | Location |
 |---|---|
-| Workflow metadata | `<dshHome>/agent-skill/workflows.json` — `{ "version": 1, "activeId": "default", "workflows": [{ "id", "name", "description", "skillRank", … }] }` |
+| Workflow metadata | `<dshHome>/agent-skill/workflows.json` — `{ "version": 1, "activeId": "default", "workflows": [{ "id", "name", "description", "ciGate", "skillRank", … }] }` |
 | Default-workflow subagent definitions | `<dshHome>/agent-skill/agents.json` — `{ "version": 1, "agents": [...], "rank": [agentId, …] }`; `rank` is the top-level display order, and every write also reorders the `agents` array itself to match it |
 | Other-workflow subagent definitions | `<dshHome>/agent-skill/workflows/<workflowId>/agents.json` — same schema |
 | Workflow-local skills | `<dshHome>/agent-skill/workflows/<workflowId>/skills/<name>/SKILL.md` (for any workflow, including default copies) |
@@ -139,7 +140,7 @@ All routes are fenced to loopback requests (or a paired device) with same-origin
 | `POST` | `/api/dsh-agent-skill/skills/save` | Write a skill and its bindings |
 | `POST` | `/api/dsh-agent-skill/skills/delete` | Delete a skill and the files this plugin wrote for it |
 | `POST` | `/api/dsh-agent-skill/skills/arrange` | Persist the skill order (`{ names }`, a full permutation of the current skill names; any other payload is `400 invalid-arrangement`, any other HTTP method is `405`) |
-| `POST` | `/api/dsh-agent-skill/workflows/save` | Create (`{ name, description?, activate? }`) or rename/describe (`{ id, name, description? }`) a workflow |
+| `POST` | `/api/dsh-agent-skill/workflows/save` | Create (`{ name, description?, ciGate?, activate? }`) or rename/describe/update the gate (`{ id, name, description?, ciGate? }`) of a workflow; omitting `ciGate` preserves it, an empty string clears it |
 | `POST` | `/api/dsh-agent-skill/workflows/activate` | Make `{ id }` the globally active workflow |
 | `POST` | `/api/dsh-agent-skill/workflows/delete` | Delete a non-default workflow (`{ id }`) and its workflow-local data |
 | `POST` | `/api/dsh-agent-skill/workflows/copy` | Copy into another workflow: `{ kind: "agent", sourceWorkflowId, targetWorkflowId, id }` or `{ kind: "skill", sourceWorkflowId, targetWorkflowId, name }` |
