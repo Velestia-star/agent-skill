@@ -8,6 +8,8 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'agent-skill'
     const NS = 'dsh-agent-skill'
     const API_STATE = '/api/dsh-agent-skill/state'
+    const API_STATE_CORE = `${API_STATE}?part=core`
+    const API_STATE_LISTS = `${API_STATE}?part=lists`
     const API_MODEL = '/api/dsh-agent-skill/model'
     const API_TEAM = '/api/dsh-agent-skill/team'
     const API_AGENT_SAVE = '/api/dsh-agent-skill/agents/save'
@@ -105,7 +107,7 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
       'panel.copied': '已复制',
       'panel.refresh': '刷新',
       'panel.loading': '正在读取…',
-      'panel.loadingHint': '首次打开需要从 Host 取回子智能体、技能、模型和会话。',
+      'panel.loadingHint': '首次打开需要从 Host 取回子智能体、技能和工作流；模型与对话列表随后在后台载入。',
       'panel.error': '读取失败',
       'panel.errorHint': '检查插件是否已启用，然后重试。',
       'panel.retry': '重试',
@@ -125,6 +127,9 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
       'panel.missingSkill': '技能已不存在',
       'panel.live': '进行中',
       'panel.sessionCount': '{n} 个对话',
+      'lists.modelLoading': '模型列表加载中…',
+      'lists.sessionLoading': '对话列表加载中…',
+      'lists.failed': '列表加载失败，点右上角「刷新」重试。',
 
       'agent.new': '新建子智能体',
       'agent.edit': '编辑子智能体',
@@ -338,7 +343,7 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
       'panel.copied': 'Copied',
       'panel.refresh': 'Refresh',
       'panel.loading': 'Loading…',
-      'panel.loadingHint': 'The panel is reading subagents, skills, models and sessions from the Host.',
+      'panel.loadingHint': 'The panel is reading subagents, skills and workflows from the Host; model providers and conversations load in the background.',
       'panel.error': 'Could not load',
       'panel.errorHint': 'Check that the plugin is enabled, then retry.',
       'panel.retry': 'Retry',
@@ -358,6 +363,9 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
       'panel.missingSkill': 'Missing skill',
       'panel.live': 'live',
       'panel.sessionCount': '{n} conversations',
+      'lists.modelLoading': 'Loading model providers…',
+      'lists.sessionLoading': 'Loading conversations…',
+      'lists.failed': 'Lists failed to load; use Refresh to retry.',
 
       'agent.new': 'New subagent',
       'agent.edit': 'Edit subagent',
@@ -994,53 +1002,124 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
     /* -------------------------------------------------------------- host data */
 
     function useHostState() {
-      const [state, setState] = useState({ status: 'loading', data: null, error: null })
-      const abortRef = useRef(null)
+      const [state, setState] = useState({
+        status: 'loading',
+        data: null,
+        error: null,
+        listsStatus: 'idle',
+        listsError: null,
+      })
+      const coreAbortRef = useRef(null)
+      const listsAbortRef = useRef(null)
+      const listsStatusRef = useRef('idle')
+      const listsPayloadRef = useRef(null)
 
-      const load = useCallback(async (options = {}) => {
+      const loadLists = useCallback(async (options = {}) => {
         const fresh = options && options.fresh === true
         try {
-          abortRef.current?.abort()
+          listsAbortRef.current?.abort()
         } catch {
           /* ignore */
         }
         const controller = typeof AbortController === 'function' ? new AbortController() : null
-        abortRef.current = controller
-        setState((previous) => ({
-          status: previous.data ? 'refreshing' : 'loading',
-          data: previous.data,
-          error: null,
-        }))
+        listsAbortRef.current = controller
+        listsStatusRef.current = 'loading'
+        setState((previous) => ({ ...previous, listsStatus: 'loading', listsError: null }))
         try {
-          const response = await fetch(fresh ? `${API_STATE}?fresh=1` : API_STATE, {
+          const response = await fetch(fresh ? `${API_STATE_LISTS}&fresh=1` : API_STATE_LISTS, {
             headers: { accept: 'application/json' },
             signal: controller ? controller.signal : undefined,
           })
           const payload = await response.json().catch(() => ({}))
           if (!response.ok) throw new Error(payload?.error || `http-${response.status}`)
-          setState({ status: 'ready', data: payload, error: null })
+          if (listsAbortRef.current !== controller) return
+          const lists = {
+            models: Array.isArray(payload?.models) ? payload.models : [],
+            sessions: Array.isArray(payload?.sessions) ? payload.sessions : [],
+          }
+          listsPayloadRef.current = lists
+          listsStatusRef.current = 'ready'
+          setState((previous) => ({
+            ...previous,
+            listsStatus: 'ready',
+            listsError: null,
+            data: previous.data === null ? previous.data : { ...previous.data, ...lists },
+          }))
         } catch (error) {
           if (error instanceof Error && error.name === 'AbortError') return
-          setState((previous) => ({ status: 'error', data: previous.data, error }))
+          if (listsAbortRef.current !== controller) return
+          listsStatusRef.current = 'error'
+          setState((previous) => ({ ...previous, listsStatus: 'error', listsError: error }))
         }
       }, [])
+
+      const load = useCallback(async (options = {}) => {
+        const fresh = options && options.fresh === true
+        try {
+          coreAbortRef.current?.abort()
+        } catch {
+          /* ignore */
+        }
+        const controller = typeof AbortController === 'function' ? new AbortController() : null
+        coreAbortRef.current = controller
+        setState((previous) => ({
+          ...previous,
+          status: previous.data ? 'refreshing' : 'loading',
+          error: null,
+        }))
+        // The slow half (model catalogs, session titles) rides its own request.
+        // Workflow switches reload without `fresh`, so they neither wait for
+        // nor restart a lists read that is already done or in flight.
+        if (fresh || listsStatusRef.current === 'idle') void loadLists({ fresh })
+        try {
+          const response = await fetch(fresh ? `${API_STATE_CORE}&fresh=1` : API_STATE_CORE, {
+            headers: { accept: 'application/json' },
+            signal: controller ? controller.signal : undefined,
+          })
+          const payload = await response.json().catch(() => ({}))
+          if (!response.ok) throw new Error(payload?.error || `http-${response.status}`)
+          if (coreAbortRef.current !== controller) return
+          setState((previous) => ({
+            ...previous,
+            status: 'ready',
+            error: null,
+            data: {
+              ...(previous.data || {}),
+              ...payload,
+              ...(listsPayloadRef.current || {}),
+            },
+          }))
+        } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') return
+          if (coreAbortRef.current !== controller) return
+          setState((previous) => ({ ...previous, status: 'error', data: previous.data, error }))
+        }
+      }, [loadLists])
 
       useEffect(() => {
         load()
         return () => {
           try {
-            abortRef.current?.abort()
+            coreAbortRef.current?.abort()
           } catch {
             /* ignore */
           }
+          try {
+            listsAbortRef.current?.abort()
+          } catch {
+            /* ignore */
+          }
+          // A StrictMode remount (or leaving and re-entering the page) must be
+          // able to start the lists read again; a completed payload stays.
+          if (listsStatusRef.current !== 'ready') listsStatusRef.current = 'idle'
+          coreAbortRef.current = null
+          listsAbortRef.current = null
         }
       }, [load])
 
       /**
-       * Apply an authoritative slice (a reorder response) without re-reading the
-       * whole state. The full `/state` read walks the session corpus and up to
-       * 200 title snapshots, which is far too slow to sit between a drop and the
-       * next gesture.
+       * Apply an authoritative slice (a reorder or write response) without
+       * re-reading the state.
        */
       const patch = useCallback((updater) => {
         setState((previous) => {
@@ -1056,7 +1135,13 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
         })
       }, [])
 
-      return { ...state, reload: load, patch }
+      const ensureLists = useCallback(() => {
+        const status = listsStatusRef.current
+        if (status === 'ready' || status === 'loading') return
+        void loadLists()
+      }, [loadLists])
+
+      return { ...state, reload: load, patch, ensureLists, reloadLists: loadLists }
     }
 
     function useModelEfforts(provider, model) {
@@ -1751,12 +1836,17 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
     }
 
     function AgentEditor(props) {
-      const { data, draft, onChange, onSave, onCancel, busy, error } = props
+      const { data, draft, onChange, onSave, onCancel, busy, error, listsStatus } = props
       const [toolFilter, setToolFilter] = useState('')
       const [showAdvanced, setShowAdvanced] = useState(false)
       const efforts = useModelEfforts(draft.provider, draft.model)
 
       const providers = data.models || []
+      const modelListHint = Array.isArray(data.models)
+        ? t('agent.field.modelHint')
+        : listsStatus === 'error'
+          ? t('lists.failed')
+          : t('lists.modelLoading')
       const providerModels = useMemo(() => {
         const found = providers.find((provider) => provider.id === draft.provider)
         return found ? found.models : []
@@ -1874,7 +1964,7 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
               ],
             }),
           ),
-          h(Field, { label: t('agent.field.model'), hint: t('agent.field.modelHint') },
+          h(Field, { label: t('agent.field.model'), hint: modelListHint },
             h(Select, {
               value: draft.model,
               disabled: draft.provider === '',
@@ -2066,7 +2156,7 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
     }
 
     function WorkspacePicker(props) {
-      const { data, rows, onChange } = props
+      const { data, rows, onChange, listsStatus } = props
       const sessionsByWorkspace = useMemo(() => {
         const map = new Map()
         for (const session of data.sessions || []) {
@@ -2078,6 +2168,9 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
         }
         return map
       }, [data.sessions])
+      const sessionsReady = Array.isArray(data.sessions)
+      const sessionsFailed = !sessionsReady && listsStatus === 'error'
+      const sessionsLoading = !sessionsReady && !sessionsFailed
 
       const patchRow = (index, patch) => {
         onChange(rows.map((row, rowIndex) => (rowIndex === index ? { ...row, ...patch } : row)))
@@ -2118,7 +2211,7 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
                 h(
                   'span',
                   { className: 'asa-dim asa-ws-count' },
-                  formatCount(t('panel.sessionCount'), sessions.length),
+                  sessionsReady ? formatCount(t('panel.sessionCount'), sessions.length) : '—',
                 ),
                 row.included
                   ? h(IconButton, {
@@ -2143,9 +2236,15 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
                     ],
                   }),
                   row.mode === 'sessions'
-                    ? sessions.length === 0
-                      ? h('div', { className: 'asa-warn' }, t('skill.workspace.sessionsNone'))
-                      : h(
+                    ? !sessionsReady
+                      ? h(
+                          'div',
+                          { className: sessionsFailed ? 'asa-warn' : 'asa-dim' },
+                          sessionsFailed ? t('lists.failed') : t('lists.sessionLoading'),
+                        )
+                      : sessions.length === 0
+                        ? h('div', { className: 'asa-warn' }, t('skill.workspace.sessionsNone'))
+                        : h(
                           'div',
                           { className: 'asa-multi asa-multi-sessions' },
                           h(
@@ -2183,9 +2282,9 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
                               }),
                             ),
                           ),
-                        )
+                          )
                     : null,
-                  row.mode === 'sessions' && row.sessions.length === 0
+                  row.mode === 'sessions' && sessionsReady && row.sessions.length === 0
                     ? h('div', { className: 'asa-warn' }, t('skill.workspace.sessionsPick'))
                     : null,
                 )
@@ -2196,7 +2295,7 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
     }
 
     function SkillEditor(props) {
-      const { data, draft, onChange, onSave, onCancel, busy, error } = props
+      const { data, draft, onChange, onSave, onCancel, busy, error, listsStatus } = props
       const set = (patch) => onChange({ ...draft, ...patch })
       const workflowOnly = draft.scope === 'workflow' || data?.activeWorkflow?.isDefault === false
 
@@ -2292,6 +2391,7 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
                   data,
                   rows: draft.workspaces,
                   onChange: (workspaces) => set({ workspaces }),
+                  listsStatus,
                 }),
               )
             : null,
@@ -2884,6 +2984,14 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
         }
       }, [])
 
+      // Editors are the only surfaces that show model providers or sessions.
+      // Start (or retry) that slow lists read the moment one is opened.
+      const editingLists = agentEditor !== null || skillEditor !== null
+      const ensureLists = host.ensureLists
+      useEffect(() => {
+        if (editingLists) ensureLists()
+      }, [editingLists, ensureLists])
+
       const refresh = useCallback(async () => {
         await host.reload({ fresh: true })
       }, [host])
@@ -3418,7 +3526,10 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
             closeItemEditors()
             setWorkflowDialog(null)
             setCopyPicker(null)
-            await host.reload({ fresh: true })
+            // Only the active workflow's cards changed. `reload` reads the fast
+            // core state and leaves the already-loaded model/session lists
+            // alone; forcing `fresh` here re-read the whole session corpus.
+            await host.reload()
           } catch (error) {
             if (mountedRef.current) showToast(describeError(error))
           }
@@ -3446,7 +3557,7 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
             setWorkflowError(null)
             showToast(t('workflow.saved'))
             closeItemEditors()
-            await host.reload({ fresh: true })
+            await host.reload()
           } catch (error) {
             if (mountedRef.current) setWorkflowError(describeError(error))
           }
@@ -3462,7 +3573,7 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
             setWorkflowDelete(null)
             showToast(t('workflow.deleted'))
             closeItemEditors()
-            await host.reload({ fresh: true })
+            await host.reload()
           } catch (error) {
             if (mountedRef.current) showToast(describeError(error))
           }
@@ -3489,7 +3600,7 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
                 target: payload?.targetWorkflowName ?? targetWorkflowId,
               }),
             )
-            await host.reload({ fresh: true })
+            await host.reload()
           } catch (error) {
             if (mountedRef.current) setCopyError(describeError(error))
           }
@@ -3618,6 +3729,7 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
             agentEditor
               ? h(AgentEditor, {
                   data,
+                  listsStatus: host.listsStatus,
                   draft: agentEditor.draft,
                   onChange: (draft) => setAgentEditor({ ...agentEditor, draft }),
                   onSave: saveAgent,
@@ -3706,6 +3818,7 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
             skillEditor
               ? h(SkillEditor, {
                   data,
+                  listsStatus: host.listsStatus,
                   draft: skillEditor.draft,
                   onChange: (draft) => setSkillEditor({ ...skillEditor, draft }),
                   onSave: saveSkill,

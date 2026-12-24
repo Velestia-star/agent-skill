@@ -129,7 +129,7 @@ All routes are fenced to loopback requests (or a paired device) with same-origin
 
 | Method | Route | Purpose |
 |---|---|---|
-| `GET` | `/api/dsh-agent-skill/state` | Active-workflow agents/skills, all workflow summaries, models, tools, workspaces, sessions, paths |
+| `GET` | `/api/dsh-agent-skill/state` | Active-workflow agents/skills, all workflow summaries, models, tools, workspaces, sessions, paths. `?part=core` omits `models`/`sessions`; `?part=lists` returns only `{ models, sessions }`; omitting `part` still returns the full payload. `fresh=1` bypasses caches. |
 | `GET` | `/api/dsh-agent-skill/team?sessionId=&parentId=` | One level of the subagent tree plus the root-to-current `trail`; omit `parentId` for the root, pass it to expand a branch |
 | `GET` | `/api/dsh-agent-skill/model?provider=&model=` | Reasoning efforts and context window for one route |
 | `GET` | `/api/dsh-agent-skill/skill?path=` | Read one `SKILL.md` inside a managed root |
@@ -143,6 +143,8 @@ All routes are fenced to loopback requests (or a paired device) with same-origin
 | `POST` | `/api/dsh-agent-skill/workflows/activate` | Make `{ id }` the globally active workflow |
 | `POST` | `/api/dsh-agent-skill/workflows/delete` | Delete a non-default workflow (`{ id }`) and its workflow-local data |
 | `POST` | `/api/dsh-agent-skill/workflows/copy` | Copy into another workflow: `{ kind: "agent", sourceWorkflowId, targetWorkflowId, id }` or `{ kind: "skill", sourceWorkflowId, targetWorkflowId, name }` |
+
+The panel's first paint and workflow create/activate/delete/copy reads use only `part=core`; the model catalog and conversation picker load separately through `part=lists` and are merged in the background. Session titles are reused by id, so ordinary refreshes only read new sessions and a manual refresh (`fresh=1`) re-reads them all — the session corpus is no longer rescanned for every operation.
 
 ## Model-facing tool
 

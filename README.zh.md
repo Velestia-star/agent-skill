@@ -129,7 +129,7 @@ dsh plugin install /absolute/path/to/dsh-agent-skill
 
 | 方法 | 路由 | 用途 |
 |---|---|---|
-| `GET` | `/api/dsh-agent-skill/state` | 当前工作流的子智能体和技能、全部工作流摘要、模型、工具、工作区、会话、路径 |
+| `GET` | `/api/dsh-agent-skill/state` | 当前工作流的子智能体和技能、全部工作流摘要、模型、工具、工作区、会话、路径。`?part=core` 只返回首屏核心（不含 `models`/`sessions`），`?part=lists` 单独返回 `{ models, sessions }`；不带 `part` 仍返回完整载荷。`fresh=1` 跳过缓存。 |
 | `GET` | `/api/dsh-agent-skill/team?sessionId=&parentId=` | 子智能体树的一层，并返回根到当前的 `trail`；不给 `parentId` 读根层，给了就展开该分支 |
 | `GET` | `/api/dsh-agent-skill/model?provider=&model=` | 某条模型路由的思考强度与上下文窗口 |
 | `GET` | `/api/dsh-agent-skill/skill?path=` | 读取托管根目录内的一份 `SKILL.md` |
@@ -143,6 +143,8 @@ dsh plugin install /absolute/path/to/dsh-agent-skill
 | `POST` | `/api/dsh-agent-skill/workflows/activate` | 把 `{ id }` 设为全局当前工作流 |
 | `POST` | `/api/dsh-agent-skill/workflows/delete` | 删除一个非默认工作流（`{ id }`）及其本地数据 |
 | `POST` | `/api/dsh-agent-skill/workflows/copy` | 复制到另一个工作流：`{ kind: "agent", sourceWorkflowId, targetWorkflowId, id }` 或 `{ kind: "skill", sourceWorkflowId, targetWorkflowId, name }` |
+
+面板首屏和新建/切换/删除/复制工作流只读取 `part=core` 的核心状态；模型目录与会话选择列表由 `part=lists` 在后台单独载入后合并。会话标题按 id 复用，普通刷新只补新会话，手动刷新（`fresh=1`）才全量重读，因此不会每次操作都重扫整个会话语料。
 
 ## 模型侧工具
 

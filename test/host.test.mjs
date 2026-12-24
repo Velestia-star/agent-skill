@@ -393,6 +393,99 @@ test('state route reports agents, skills, models, tools, workspaces and sessions
   assert.ok(json.tools.includes('delegate_agent'), 'delegate_agent is selectable so a restricted manager can keep delegation')
 })
 
+test('state?part=core skips models and sessions; part=lists loads them separately', async (t) => {
+  const box = await isolatedHarness(t, {
+    workspaces: [{ path: path.join(os.tmpdir(), 'asa-core-workspace'), title: 'Core' }],
+    sessions: [{ id: 'session-core', cwd: path.join(os.tmpdir(), 'asa-core-workspace') }],
+  })
+  let sessionLists = 0
+  let titleReads = 0
+  let modelLists = 0
+  const originalListSessions = box.services.sessionQuery.listSessions
+  box.services.sessionQuery.listSessions = async () => {
+    sessionLists += 1
+    return originalListSessions()
+  }
+  const originalTitles = box.services.sessionQuery.readTitleSnapshots
+  box.services.sessionQuery.readTitleSnapshots = async (ids) => {
+    titleReads += 1
+    return originalTitles(ids)
+  }
+  const originalListModels = box.services.llm.listModels
+  box.services.llm.listModels = async (providerId) => {
+    modelLists += 1
+    return originalListModels(providerId)
+  }
+
+  const core = await call(box.state, `${ROUTES.state}?part=core`)
+  assert.equal(core.status, 200)
+  assert.equal(core.json.models, undefined, 'core does not carry the model catalog')
+  assert.equal(core.json.sessions, undefined, 'core does not carry the session picker')
+  assert.deepEqual(core.json.agents, [])
+  assert.deepEqual(core.json.skills, [])
+  assert.equal(core.json.workspaces.length, 1)
+  assert.ok(core.json.workflows.length >= 1)
+  assert.ok(core.json.tools.includes('delegate_agent'))
+  assert.equal(sessionLists, 0, 'core never lists session records')
+  assert.equal(titleReads, 0, 'core never reads title snapshots')
+  assert.equal(modelLists, 0, 'core never asks providers for models')
+
+  const lists = await call(box.state, `${ROUTES.state}?part=lists`)
+  assert.equal(lists.status, 200)
+  assert.deepEqual(Object.keys(lists.json).sort(), ['models', 'sessions', 'version'])
+  assert.equal(lists.json.models[0].models[0].id, 'fake-model')
+  assert.equal(lists.json.sessions.length, 1)
+  assert.equal(lists.json.sessions[0].id, 'session-core')
+  assert.equal(lists.json.sessions[0].title, 'title:session-core')
+  assert.equal(sessionLists, 1)
+  assert.equal(titleReads, 1)
+  assert.equal(modelLists, 1)
+
+  const invalid = await call(box.state, `${ROUTES.state}?part=unknown`)
+  assert.equal(invalid.status, 400)
+  assert.equal(invalid.json.error, 'invalid-part')
+})
+
+test('workflow save, activation and switching stay on core state without listing sessions or models', async (t) => {
+  const box = await isolatedHarness(t, {
+    sessions: [{ id: 'session-workflow', cwd: os.tmpdir() }],
+  })
+  let slowReads = 0
+  const originalListSessions = box.services.sessionQuery.listSessions
+  box.services.sessionQuery.listSessions = async () => {
+    slowReads += 1
+    return originalListSessions()
+  }
+  const originalTitles = box.services.sessionQuery.readTitleSnapshots
+  box.services.sessionQuery.readTitleSnapshots = async (ids) => {
+    slowReads += 1
+    return originalTitles(ids)
+  }
+  const originalListModels = box.services.llm.listModels
+  box.services.llm.listModels = async (providerId) => {
+    slowReads += 1
+    return originalListModels(providerId)
+  }
+
+  const saved = await post(box.state, ROUTES.workflowSave, { name: 'Fast workflow', activate: true })
+  assert.equal(saved.status, 200)
+  const createdId = saved.json.workflow.id
+  assert.equal(saved.json.activeWorkflowId, createdId)
+
+  let core = await call(box.state, `${ROUTES.state}?part=core`)
+  assert.equal(core.status, 200)
+  assert.equal(core.json.activeWorkflowId, createdId)
+  assert.deepEqual(core.json.agents, [], 'the new workflow starts with its own empty agent set')
+  assert.equal(core.json.workflows.find((workflow) => workflow.id === createdId).active, true)
+
+  const activated = await post(box.state, ROUTES.workflowActivate, { id: 'default' })
+  assert.equal(activated.status, 200)
+  core = await call(box.state, `${ROUTES.state}?part=core`)
+  assert.equal(core.json.activeWorkflowId, 'default')
+  assert.equal(core.json.workflows.find((workflow) => workflow.id === 'default').active, true)
+  assert.equal(slowReads, 0, 'workflow operations and their reload never touch the slow lists')
+})
+
 test('team route returns the running and idle members of the conversation tree', async () => {
   harness.state.traceRoot = null
   harness.state.rootTitle = 'Root conversation'

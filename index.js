@@ -520,13 +520,20 @@ async function scanSkillRoot(root, meta) {
   } catch {
     return found
   }
+  const files = []
   for (const entry of entries) {
     if (entry.name.startsWith('.')) continue
     let filePath
     if (entry.isDirectory()) filePath = path.join(root, entry.name, 'SKILL.md')
     else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) filePath = path.join(root, entry.name)
     else continue
-    const skill = await readSkillFile(filePath)
+    files.push(filePath)
+  }
+  // Read the skill files of one root concurrently; Promise.all preserves the
+  // directory order, so the result (and duplicate resolution) stays identical.
+  const skills = await Promise.all(files.map((filePath) => readSkillFile(filePath)))
+  for (let index = 0; index < files.length; index += 1) {
+    const skill = skills[index]
     if (!skill) continue
     found.push({
       ...skill,
@@ -964,8 +971,9 @@ async function collectSkillsFor(ctx, workflowId, workflowStore) {
   const byName = new Map()
   const workflow = workflowStore?.workflows?.find((entry) => entry.id === workflowId)
   const isDefault = workflowId === DEFAULT_WORKFLOW_ID
-  const bindings = isDefault ? (await readBindings()).bindings : {}
-  const rank = isDefault ? (await readBindings()).rank : (workflow?.skillRank ?? [])
+  const bindingsState = isDefault ? await readBindings() : undefined
+  const bindings = bindingsState?.bindings ?? {}
+  const rank = isDefault ? bindingsState.rank : (workflow?.skillRank ?? [])
 
   const absorb = (skill, precedence = 0) => {
     if (!skill) return
@@ -997,25 +1005,39 @@ async function collectSkillsFor(ctx, workflowId, workflowStore) {
 
   if (isDefault) {
     const { roots, projectRoots } = allSkillRoots(ctx)
-    for (const entry of projectRoots) {
-      const skills = await scanSkillRoot(entry.root, {
-        scope: 'project',
-        workspace: { path: entry.workspace.path, title: entry.workspace.title },
-        projectRoot: entry.projectRoot,
-      })
-      for (const skill of skills) absorb(skill, 3)
+    // Scan roots concurrently, then absorb in the original deterministic
+    // order: project roots first, then global roots.
+    const projectScans = await Promise.all(
+      projectRoots.map((entry) =>
+        scanSkillRoot(entry.root, {
+          scope: 'project',
+          workspace: { path: entry.workspace.path, title: entry.workspace.title },
+          projectRoot: entry.projectRoot,
+        }),
+      ),
+    )
+    for (let index = 0; index < projectRoots.length; index += 1) {
+      for (const skill of projectScans[index]) absorb(skill, 3)
     }
-    for (const entry of roots) {
-      const skills = await scanSkillRoot(entry.root, { scope: 'global' })
-      for (const skill of skills) absorb({ ...skill, workspaceName: '全局' }, 2)
+    const globalScans = await Promise.all(
+      roots.map((entry) => scanSkillRoot(entry.root, { scope: 'global' })),
+    )
+    for (let index = 0; index < roots.length; index += 1) {
+      for (const skill of globalScans[index]) absorb({ ...skill, workspaceName: '全局' }, 2)
     }
 
     // Managed copies back the skills bound to individual conversations.
-    for (const [name, binding] of Object.entries(bindings)) {
-      if (byName.has(name)) continue
-      const file = path.join(managedSkillDir(name), 'SKILL.md')
-      const skill = await readSkillFile(file)
-      if (!skill) continue
+    const managed = await Promise.all(
+      Object.entries(bindings)
+        .filter(([name]) => !byName.has(name))
+        .map(async ([name, binding]) => ({
+          name,
+          binding,
+          skill: await readSkillFile(path.join(managedSkillDir(name), 'SKILL.md')),
+        })),
+    )
+    for (const { name, binding, skill } of managed) {
+      if (!skill || byName.has(name)) continue
       byName.set(name, {
         ...skill,
         scope: 'project',
@@ -1044,27 +1066,27 @@ async function collectSkills(ctx) {
 }
 
 async function listWorkflowSummaries(ctx, store, activeAgentCount, activeSkillCount) {
-  const rows = []
-  for (const workflow of store.workflows) {
-    const active = workflow.id === activeWorkflowId
-    const agentCount = active
-      ? activeAgentCount
-      : (await readAgentStore(workflow.id)).agents.length
-    const skillCount = active
-      ? activeSkillCount
-      : (await collectSkillsFor(ctx, workflow.id, store)).length
-    rows.push({
-      id: workflow.id,
-      name: workflow.name,
-      description: workflow.description,
-      active,
-      agentCount,
-      skillCount,
-      createdAt: workflow.createdAt,
-      updatedAt: workflow.updatedAt,
-    })
-  }
-  return rows
+  return Promise.all(
+    store.workflows.map(async (workflow) => {
+      const active = workflow.id === activeWorkflowId
+      const agentCount = active
+        ? activeAgentCount
+        : (await readAgentStore(workflow.id)).agents.length
+      const skillCount = active
+        ? activeSkillCount
+        : (await collectSkillsFor(ctx, workflow.id, store)).length
+      return {
+        id: workflow.id,
+        name: workflow.name,
+        description: workflow.description,
+        active,
+        agentCount,
+        skillCount,
+        createdAt: workflow.createdAt,
+        updatedAt: workflow.updatedAt,
+      }
+    }),
+  )
 }
 
 function presentBinding(binding) {
@@ -1145,34 +1167,39 @@ const MODEL_CACHE_MS = 30_000
 const SESSION_CACHE_MS = 5_000
 let modelCache = { at: 0, value: [] }
 let sessionCache = { at: 0, value: [] }
+/** sessionId -> last known title, so a refresh only reads new sessions. */
+let sessionTitleCache = new Map()
 
 async function collectModels(ctx, options = {}) {
   if (options.fresh !== true && Date.now() - modelCache.at < MODEL_CACHE_MS) return modelCache.value
-  const out = []
   const llm = useService(ctx, 'llm')
-  if (!llm || typeof llm.listProviders !== 'function') return out
+  if (!llm || typeof llm.listProviders !== 'function') return []
   let providers = []
   try {
     providers = llm.listProviders() || []
   } catch {
-    return out
+    return []
   }
-  for (const provider of providers) {
-    const entry = { id: provider.id, name: provider.name || provider.id, models: [] }
-    try {
-      const models = (await llm.listModels(provider.id)) || []
-      for (const model of models) {
-        entry.models.push({
-          id: model.id,
-          name: model.name || model.id,
-          description: model.description,
-        })
+  // Provider catalogs are independent; fetch them together instead of paying
+  // each adapter's latency in sequence.
+  const out = await Promise.all(
+    providers.map(async (provider) => {
+      const entry = { id: provider.id, name: provider.name || provider.id, models: [] }
+      try {
+        const models = (await llm.listModels(provider.id)) || []
+        for (const model of models) {
+          entry.models.push({
+            id: model.id,
+            name: model.name || model.id,
+            description: model.description,
+          })
+        }
+      } catch {
+        /* provider without an advertised catalog */
       }
-    } catch {
-      /* provider without an advertised catalog */
-    }
-    out.push(entry)
-  }
+      return entry
+    }),
+  )
   modelCache = { at: Date.now(), value: out }
   return out
 }
@@ -1339,13 +1366,32 @@ async function listSessions(ctx, workspaces, options = {}) {
 
   const titles = new Map()
   if (query && typeof query.readTitleSnapshots === 'function' && ordered.length > 0) {
+    const titleIds = ordered.slice(0, MAX_TITLED_SESSIONS).map((record) => record.header.id)
+    if (options.fresh !== true) {
+      for (const id of titleIds) {
+        if (typeof id === 'string' && sessionTitleCache.has(id)) titles.set(id, sessionTitleCache.get(id))
+      }
+    }
+    // Titles change rarely; an ordinary refresh only asks for sessions whose
+    // title is not cached yet. An explicit refresh (fresh=1) re-reads all.
+    const missing = titleIds.filter((id) => typeof id === 'string' && !titles.has(id))
     try {
-      const results = await query.readTitleSnapshots(
-        ordered.slice(0, MAX_TITLED_SESSIONS).map((record) => record.header.id),
-      )
+      const results = missing.length === 0 ? [] : await query.readTitleSnapshots(missing)
       for (const result of results || []) {
-        if (result?.status === 'fulfilled' && result.value?.title?.title) {
-          titles.set(result.sessionId ?? result.value.session?.id, result.value.title.title)
+        const id = result.sessionId ?? result.value?.session?.id
+        const title = result?.status === 'fulfilled' ? result.value?.title?.title : undefined
+        if (typeof id !== 'string' || id === '') continue
+        if (typeof title === 'string' && title !== '') {
+          titles.set(id, title)
+          sessionTitleCache.set(id, title)
+        } else if (options.fresh === true) {
+          sessionTitleCache.delete(id)
+        }
+      }
+      if (sessionTitleCache.size > 2000) {
+        const keep = new Set(titleIds)
+        for (const id of sessionTitleCache.keys()) {
+          if (!keep.has(id)) sessionTitleCache.delete(id)
         }
       }
     } catch {
@@ -1474,6 +1520,12 @@ export const name = PLUGIN_ID
 export const inject = ['webServer', 'tools', 'subagents']
 
 export function apply(ctx) {
+  // A freshly applied plugin starts with cold catalogs. These are module-level
+  // caches; a reload or a second harness must not inherit stale results.
+  modelCache = { at: 0, value: [] }
+  sessionCache = { at: 0, value: [] }
+  sessionTitleCache = new Map()
+
   /**
    * childId -> {
    *   allow: Set<string> | null,
@@ -1551,19 +1603,40 @@ export function apply(ctx) {
     try {
       const url = requestUrl(request)
       const fresh = url?.searchParams.get('fresh') === '1'
+      const part = url?.searchParams.get('part') ?? 'full'
+      if (part !== 'full' && part !== 'core' && part !== 'lists') {
+        sendJson(request, response, 400, { error: 'invalid-part' })
+        return
+      }
       const workspaces = listWorkspaces(ctx)
+      if (part === 'lists') {
+        // The slow half of the panel state: provider catalogs and the session
+        // picker (reading up to 200 title snapshots dominates). Its own
+        // request keeps first paint and workflow switches off this path.
+        const [models, sessions] = await Promise.all([
+          collectModels(ctx, { fresh }),
+          listSessions(ctx, workspaces, { fresh }),
+        ])
+        sendJson(request, response, 200, { version: 1, models, sessions })
+        return
+      }
       const workflowStore = await ensureWorkflowStore()
-      const [agentStore, skills, models, sessions] = await Promise.all([
+      // A full read is retained for compatibility. Start its slow half before
+      // the fast half so the two can overlap.
+      const listsPromise =
+        part === 'full'
+          ? Promise.all([collectModels(ctx, { fresh }), listSessions(ctx, workspaces, { fresh })])
+          : undefined
+      if (listsPromise !== undefined) listsPromise.catch(() => {})
+      const [agentStore, skills] = await Promise.all([
         readAgentStore(activeWorkflowId),
         collectSkillsFor(ctx, activeWorkflowId, workflowStore),
-        collectModels(ctx, { fresh }),
-        listSessions(ctx, workspaces, { fresh }),
       ])
       const agents = agentStore.agents
       currentAgents = agents
       const workflows = await listWorkflowSummaries(ctx, workflowStore, agents.length, skills.length)
       const activeWorkflow = workflowStore.workflows.find((workflow) => workflow.id === activeWorkflowId)
-      sendJson(request, response, 200, {
+      const payload = {
         version: 1,
         workflows,
         activeWorkflowId,
@@ -1578,8 +1651,6 @@ export function apply(ctx) {
         defaultWorkflowId: DEFAULT_WORKFLOW_ID,
         agents,
         skills,
-        models,
-        sessions,
         workspaces,
         tools: collectToolNames(ctx),
         paths: {
@@ -1594,7 +1665,13 @@ export function apply(ctx) {
           tool: TOOL_NAME,
           example: 'delegate_agent(agent: "<名称>", prompt: "<完整任务>")',
         },
-      })
+      }
+      if (listsPromise !== undefined) {
+        const [models, sessions] = await listsPromise
+        payload.models = models
+        payload.sessions = sessions
+      }
+      sendJson(request, response, 200, payload)
     } catch (error) {
       logWarn(`state failed: ${error instanceof Error ? error.message : String(error)}`)
       sendJson(request, response, 500, { error: error instanceof Error ? error.message : 'state-failed' })
