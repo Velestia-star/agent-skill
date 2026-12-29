@@ -11,57 +11,17 @@ window.__ModuleLoader__.load({
     const API_STATE_CORE = `${API_STATE}?part=core`
     const API_STATE_LISTS = `${API_STATE}?part=lists`
     const API_MODEL = '/api/dsh-agent-skill/model'
-    const API_TEAM = '/api/dsh-agent-skill/team'
     const API_AGENT_SAVE = '/api/dsh-agent-skill/agents/save'
     const API_AGENT_DELETE = '/api/dsh-agent-skill/agents/delete'
     const API_AGENT_ARRANGE = '/api/dsh-agent-skill/agents/arrange'
 const API_SKILL_SAVE = '/api/dsh-agent-skill/skills/save'
 const API_SKILL_DELETE = '/api/dsh-agent-skill/skills/delete'
 const API_SKILL_ARRANGE = '/api/dsh-agent-skill/skills/arrange'
+const API_WORKFLOWS = '/api/dsh-agent-skill/workflows'
 const API_WORKFLOW_SAVE = '/api/dsh-agent-skill/workflows/save'
 const API_WORKFLOW_ACTIVATE = '/api/dsh-agent-skill/workflows/activate'
 const API_WORKFLOW_DELETE = '/api/dsh-agent-skill/workflows/delete'
 const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
-    /** Set in apply(); SessionTarget is a SessionId or a subagent address. */
-    let teamOpenSession = null
-    /**
-     * The team panel is a native <dialog> rendered inside the conversation
-     * header slot. Opening a member switches Session, and the new header may
-     * mount a fresh AgentTeamButton, so the panel would vanish. A short-lived
-     * hand-off flag lets the button of the target Session reopen it exactly
-     * once; the flag is keyed so no other Session can consume it.
-     */
-    let teamReopenPending = false
-    let teamReopenFor = ''
-    let teamReopenTimer = 0
-    const requestTeamReopen = (sessionId) => {
-      teamReopenPending = true
-      teamReopenFor = sessionId
-      try {
-        window.clearTimeout(teamReopenTimer)
-      } catch {
-        /* ignore */
-      }
-      try {
-        teamReopenTimer = window.setTimeout(() => {
-          teamReopenPending = false
-          teamReopenFor = ''
-        }, 8000)
-      } catch {
-        /* ignore */
-      }
-    }
-    const consumeTeamReopen = (sessionId) => {
-      if (!teamReopenPending || teamReopenFor !== sessionId) return false
-      teamReopenPending = false
-      teamReopenFor = ''
-      try {
-        window.clearTimeout(teamReopenTimer)
-      } catch {
-        /* ignore */
-      }
-      return true
-    }
 
     /* ------------------------------------------------------------ locale */
 
@@ -75,33 +35,6 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
       'panel.callhint': '调用方式',
       'panel.copyHint': '复制',
       'panel.copyTemplate': 'delegate_agent(agent: "<名称>", prompt: "…")',
-      'team.button': '智能体团队',
-      'team.title': '智能体团队',
-      'team.summary': '{running} 工作中 · {total} 个',
-      'team.running': '工作中',
-      'team.idle': '空闲',
-      'team.done': '已完成',
-      'team.current': '当前',
-      'team.currentSession': '当前会话',
-      'team.main': '主会话',
-      'team.empty': '当前对话还没有子智能体。',
-      'team.emptyBranch': '无子智能体',
-      'team.expand': '展开',
-      'team.collapse': '收起',
-      'team.openSession': '点击打开该对话',
-      'team.thinkingTime': '思考时间',
-      'team.tokens': 'Token 用量',
-      'team.startedAt': '开始时间',
-      'team.error': '读取智能体团队失败',
-      'team.retry': '重试',
-      'team.loading': '读取中…',
-      'team.truncated': '节点较多，只显示前 {count} 个。',
-      'team.close': '关闭',
-      'team.refresh': '刷新',
-      'team.diagnostic': '目录异常：{reason}',
-      'team.timeout': '读取超时，先显示无。',
-      'error.missing-session': '拿不到当前会话 ID。',
-      'error.team-unavailable': '智能体团队暂时读不到，稍后重试。',
       'panel.sortHint': '拖动排序',
       'panel.sortSlot': '放到这里',
       'panel.copied': '已复制',
@@ -218,6 +151,12 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
 
       'workflow.title': '工作流总览',
       'workflow.hint': '切换后，对话里的子智能体和技能都只使用当前工作流',
+      'workflow.switch': '切换工作流',
+      'workflow.label': '工作流',
+      'workflow.switchHint': '全局生效：当前对话的下一轮和之后的新对话都使用它',
+      'workflow.switchLoading': '读取工作流…',
+      'workflow.switchEmpty': '还没有可用的工作流',
+      'workflow.switchError': '读取工作流失败。',
       'workflow.new': '新建工作流',
       'workflow.edit': '编辑工作流',
       'workflow.delete': '删除工作流',
@@ -317,33 +256,6 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
       'panel.callhint': 'Call',
       'panel.copyHint': 'Copy',
       'panel.copyTemplate': 'delegate_agent(agent: "<name>", prompt: "…")',
-      'team.button': 'Agent team',
-      'team.title': 'Agent team',
-      'team.summary': '{running} running · {total} total',
-      'team.running': 'Running',
-      'team.idle': 'Idle',
-      'team.done': 'Completed',
-      'team.current': 'Current',
-      'team.currentSession': 'Current conversation',
-      'team.main': 'Main conversation',
-      'team.empty': 'No subagents in this conversation yet.',
-      'team.emptyBranch': 'No subagents',
-      'team.expand': 'Expand',
-      'team.collapse': 'Collapse',
-      'team.openSession': 'Open this conversation',
-      'team.thinkingTime': 'Thinking time',
-      'team.tokens': 'Token usage',
-      'team.startedAt': 'Started at',
-      'team.error': 'Could not read the agent team',
-      'team.retry': 'Retry',
-      'team.loading': 'Loading…',
-      'team.truncated': 'Only the first {count} nodes are shown.',
-      'team.close': 'Close',
-      'team.refresh': 'Refresh',
-      'team.diagnostic': 'Catalog error: {reason}',
-      'team.timeout': 'Read timed out; showing none.',
-      'error.missing-session': 'Could not resolve the current session id.',
-      'error.team-unavailable': 'The agent team is unavailable right now.',
       'panel.sortHint': 'Drag to arrange',
       'panel.sortSlot': 'Drop here',
       'panel.copied': 'Copied',
@@ -460,6 +372,12 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
 
       'workflow.title': 'Workflows',
       'workflow.hint': 'Switching changes the subagents and skills available in conversations to this workflow',
+      'workflow.switch': 'Switch workflow',
+      'workflow.label': 'Workflow',
+      'workflow.switchHint': 'Global: the next turn here and future conversations use it',
+      'workflow.switchLoading': 'Loading workflows…',
+      'workflow.switchEmpty': 'No workflow available',
+      'workflow.switchError': 'Could not load workflows.',
       'workflow.new': 'New workflow',
       'workflow.edit': 'Edit workflow',
       'workflow.delete': 'Delete workflow',
@@ -605,85 +523,6 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
       return '…' + value.slice(value.length - limit + 1)
     }
 
-    function shortId(value) {
-      const text = String(value ?? '')
-      return text.length <= 10 ? text : text.slice(0, 8)
-    }
-
-    function teamTokenTotal(summary) {
-      const usage = summary?.projectionValues?.tokenUsage
-      if (usage === undefined || usage === null) return undefined
-      const total =
-        usage.uncachedInputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheWriteTokens
-      return Number.isFinite(total) ? total : undefined
-    }
-
-    function teamActivityDuration(summary, activity, now) {
-      const timing = summary?.projectionValues?.subagentTiming
-      if (timing === undefined || timing === null) return undefined
-      if (timing.active === undefined) return timing.settledMs
-      const end = activity === 'running' ? now : timing.active.through
-      return timing.settledMs + Math.max(0, end - timing.active.since)
-    }
-
-    /**
-     * The shipped catalog derives activity from the client Session controller,
-     * not from a catalog snapshot. Copy that live source so a finished child
-     * stops looking "running" immediately instead of at the next panel poll.
-     */
-    function teamNodeRunning(sessionStatuses, sessionSummaries, id) {
-      const status =
-        typeof sessionStatuses?.get === 'function'
-          ? sessionStatuses.get(id)
-          : sessionStatuses?.[id]
-      return (status?.running ?? sessionSummaries?.[id]?.running) === true
-    }
-
-    function teamNodeDone(summary) {
-      return summary?.projectionValues?.subagentTiming?.lastTurnCompleted === true
-    }
-
-    function formatTeamTokens(value) {
-      if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
-      if (value >= 1e9) return `${(value / 1e9).toFixed(1)}B tok`
-      if (value >= 1e6) return `${(value / 1e6).toFixed(1)}M tok`
-      if (value >= 1e3) return `${(value / 1e3).toFixed(1)}K tok`
-      return `${Math.round(value)} tok`
-    }
-
-    function formatTeamDuration(ms) {
-      if (typeof ms !== 'number' || !Number.isFinite(ms)) return '—'
-      const totalSeconds = Math.floor(Math.max(0, ms) / 1000)
-      if (totalSeconds < 60) {
-        return currentLocaleIsZh ? `${totalSeconds}秒` : `${totalSeconds}s`
-      }
-      const minutes = Math.floor(totalSeconds / 60)
-      const seconds = totalSeconds % 60
-      if (minutes < 60) {
-        return currentLocaleIsZh
-          ? `${minutes}分${String(seconds).padStart(2, '0')}秒`
-          : `${minutes}m ${String(seconds).padStart(2, '0')}s`
-      }
-      const hours = Math.floor(minutes / 60)
-      const restMinutes = minutes % 60
-      return currentLocaleIsZh ? `${hours}小时${restMinutes}分` : `${hours}h ${restMinutes}m`
-    }
-
-    function formatTeamStartedAt(value) {
-      if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
-      const started = new Date(value)
-      const age = Date.now() - value
-      const pad = (n) => String(n).padStart(2, '0')
-      if (age < 24 * 60 * 60 * 1000) {
-        // Manual HH:MM: `hour12:false` can yield 24:00 at midnight in some
-        // engines, which is not the requested clock time.
-        return `${pad(started.getHours())}:${pad(started.getMinutes())}`
-      }
-      const monthDay = `${pad(started.getMonth() + 1)}-${pad(started.getDate())}`
-      if (age < 365 * 24 * 60 * 60 * 1000) return monthDay
-      return `${started.getFullYear()}-${monthDay}`
-    }
-
     function byteLength(value) {
       const text = String(value ?? '')
       try {
@@ -780,11 +619,10 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
           h('circle', { key: 'e', cx: '9', cy: '17', r: '1.2', fill: 'currentColor', stroke: 'none' }),
           h('circle', { key: 'f', cx: '15', cy: '17', r: '1.2', fill: 'currentColor', stroke: 'none' }),
         ],
-        teamTree: [
-          h('circle', { key: 'a', cx: '12', cy: '5', r: '2' }),
-          h('circle', { key: 'b', cx: '6', cy: '19', r: '2' }),
-          h('circle', { key: 'c', cx: '18', cy: '19', r: '2' }),
-          h('path', { key: 'd', d: 'M12 7v4M6 17v-3h12v3' }),
+        workflow: [
+          h('rect', { key: 'a', x: '4', y: '4', width: '6', height: '6', rx: '1.5' }),
+          h('rect', { key: 'b', x: '14', y: '14', width: '6', height: '6', rx: '1.5' }),
+          h('path', { key: 'c', d: 'M10 7h3.5A3.5 3.5 0 0 1 17 10.5V14' }),
         ],
       }
       return h('svg', common, paths[name] ?? paths.dot)
@@ -1187,57 +1025,48 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
       return result
     }
 
-    /* ----------------------------------------------------------- team tree */
+    /* ------------------------------------------------------ workflow switcher */
 
-    function AgentTeamButton(props) {
-      const sessionId = typeof props?.sessionId === 'string' ? props.sessionId : ''
-      const sessionSummaries = props.useSessions((state) => state.byId)
-      const sessionStatuses = props.useSessionStatus((value) => value)
+    function WorkflowSwitcherButton() {
       const [open, setOpen] = useState(false)
-      const [status, setStatus] = useState('idle')
-      const [data, setData] = useState(null)
-      const [error, setError] = useState(null)
+      const [status, setStatus] = useState('loading')
+      const [workflows, setWorkflows] = useState([])
+      const [activeId, setActiveId] = useState('')
+      const [switchError, setSwitchError] = useState(null)
+      const [switching, setSwitching] = useState('')
       const [anchor, setAnchor] = useState(null)
-      const [branches, setBranches] = useState({})
-      const [expanded, setExpanded] = useState({})
-      const [branchLoading, setBranchLoading] = useState({})
-      const [branchErrors, setBranchErrors] = useState({})
-      const [now, setNow] = useState(() => Date.now())
       const buttonRef = useRef(null)
       const dialogRef = useRef(null)
       const abortRef = useRef(null)
-      const branchAbortRef = useRef(new Map())
-      const branchPromisesRef = useRef(new Map())
-      const revealPathRef = useRef(null)
-      const revealedCurrentRef = useRef('')
-      const hasDataRef = useRef(false)
-      const inflightRef = useRef(false)
-      const pausedRef = useRef(false)
       const mountedRef = useRef(true)
 
-      // Same cadence as the shipped subagent catalog: a one-second tick while
-      // any loaded child is running, so the active-turn duration advances
-      // smoothly instead of jumping whenever the five-second tree poll lands.
-      const liveRunning = useMemo(() => {
-        for (const list of Object.values(branches)) {
-          if (!Array.isArray(list)) continue
-          for (const node of list) {
-            if (!node || typeof node.id !== 'string') continue
-            if (teamNodeRunning(sessionStatuses, sessionSummaries, node.id)) return true
-          }
+      const load = useCallback(async () => {
+        try {
+          abortRef.current?.abort()
+        } catch {
+          /* ignore */
         }
-        return false
-      }, [branches, sessionStatuses, sessionSummaries])
-
-      useEffect(() => {
-        if (!open || !liveRunning) return undefined
-        setNow(Date.now())
-        const timer = window.setInterval(() => setNow(Date.now()), 1000)
-        return () => window.clearInterval(timer)
-      }, [open, liveRunning])
+        const controller = typeof AbortController === 'function' ? new AbortController() : null
+        abortRef.current = controller
+        setStatus((previous) => (previous === 'ready' ? 'ready' : 'loading'))
+        try {
+          const payload = await getJson(API_WORKFLOWS, {
+            signal: controller ? controller.signal : undefined,
+          })
+          if (!mountedRef.current || abortRef.current !== controller) return
+          setWorkflows(Array.isArray(payload?.workflows) ? payload.workflows : [])
+          setActiveId(typeof payload?.activeId === 'string' ? payload.activeId : '')
+          setStatus('ready')
+        } catch (failure) {
+          if (failure instanceof Error && failure.name === 'AbortError') return
+          if (!mountedRef.current || abortRef.current !== controller) return
+          setStatus('error')
+        }
+      }, [])
 
       useEffect(() => {
         mountedRef.current = true
+        void load()
         return () => {
           mountedRef.current = false
           try {
@@ -1246,9 +1075,9 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
             /* ignore */
           }
         }
-      }, [])
+      }, [load])
 
-      // A native modal dialog lives in the browser's top layer, so the panel
+      // A native modal dialog lives in the browser's top layer, so the menu
       // escapes the header's clipping without a portal package.
       useEffect(() => {
         const node = dialogRef.current
@@ -1274,252 +1103,14 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
         const node = buttonRef.current
         if (!node || typeof window === 'undefined') return
         const rect = node.getBoundingClientRect()
-        const width = Math.max(280, Math.min(420, window.innerWidth - 24))
+        const width = Math.max(232, Math.min(300, window.innerWidth - 24))
         setAnchor({
-          top: Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 220)),
+          top: Math.max(8, rect.bottom + 6),
           right: Math.max(12, window.innerWidth - rect.right),
           width,
-          maxHeight: Math.max(180, Math.min(window.innerHeight * 0.62, window.innerHeight - rect.bottom - 24)),
+          maxHeight: Math.max(140, Math.min(window.innerHeight * 0.6, window.innerHeight - rect.bottom - 24)),
         })
       }, [])
-
-      // Reopen once for the Session a member click navigated to. When the
-      // header remounts, this button is the fresh one; when it survives the
-      // switch, `open` is already true and this only re-measures.
-      useEffect(() => {
-        if (!consumeTeamReopen(sessionId)) return
-        measure()
-        setOpen(true)
-      }, [measure, sessionId])
-
-      const load = useCallback(async () => {
-        if (sessionId === '') {
-          setStatus('error')
-          setError(new Error('missing-session'))
-          return
-        }
-        // A slow read must be allowed to finish. The previous version aborted
-        // the in-flight request on every three-second poll, so a tree that took
-        // longer than the interval never produced a result and the panel spun
-        // forever.
-        if (inflightRef.current) return
-        inflightRef.current = true
-        const controller = new AbortController()
-        abortRef.current = controller
-        let timedOut = false
-        const timeoutId = window.setTimeout(() => {
-          timedOut = true
-          try {
-            controller.abort()
-          } catch {
-            /* ignore */
-          }
-        }, 5000)
-        setStatus((previous) =>
-          previous === 'ready' || previous === 'refreshing' || previous === 'timeout'
-            ? 'refreshing'
-            : 'loading',
-        )
-        setError(null)
-        try {
-          const payload = await getJson(
-            `${API_TEAM}?sessionId=${encodeURIComponent(sessionId)}`,
-            { signal: controller.signal },
-          )
-          if (!mountedRef.current) return
-          pausedRef.current = false
-          const nextNodes = Array.isArray(payload?.nodes) ? payload.nodes : []
-          const nextRoot = typeof payload?.rootId === 'string' ? payload.rootId : sessionId
-          setData(payload)
-          if (!hasDataRef.current) {
-            hasDataRef.current = true
-            setBranches({ [nextRoot]: nextNodes })
-            setExpanded({ [nextRoot]: true })
-            setBranchErrors({})
-            setBranchLoading({})
-          } else {
-            // A poll refreshes only the root level. Branches that are already
-            // expanded stay as the user left them instead of re-reading every
-            // cold descendant catalog every five seconds.
-            setBranches((previous) => ({ ...previous, [nextRoot]: nextNodes }))
-          }
-          setStatus('ready')
-          const trail = Array.isArray(payload?.trail) ? payload.trail : []
-          const nextCurrent = typeof payload?.currentId === 'string' ? payload.currentId : sessionId
-          if (trail.length > 0 && revealedCurrentRef.current !== nextCurrent) {
-            revealedCurrentRef.current = nextCurrent
-            const reveal = revealPathRef.current
-            if (typeof reveal === 'function') {
-              window.setTimeout(() => {
-                void reveal(trail)
-              }, 0)
-            }
-          }
-        } catch (failure) {
-          if (failure?.name === 'AbortError') {
-            if (!timedOut || !mountedRef.current) return
-            // Do not retry a visibly stuck read forever: show "none" at once
-            // and wait for an explicit refresh.
-            pausedRef.current = true
-            setStatus('timeout')
-            setError(new Error('team-timeout'))
-            return
-          }
-          if (!mountedRef.current) return
-          setError(failure)
-          setStatus('error')
-        } finally {
-          window.clearTimeout(timeoutId)
-          inflightRef.current = false
-          if (abortRef.current === controller) abortRef.current = null
-        }
-      }, [sessionId])
-
-      // A refresh re-reads the root level only. `expanded` and the already
-      // loaded `branches` are kept, so the subtrees the user opened stay open;
-      // the root update in `load`'s polling branch replaces just the top level,
-      // and a parent that disappears simply stops rendering its branch.
-      // In-flight branch reads are left alone as well.
-      const refreshTeam = useCallback(() => {
-        pausedRef.current = false
-        revealedCurrentRef.current = ''
-        setBranchErrors({})
-        void load()
-      }, [load])
-
-      const ensureBranch = useCallback(
-        (id) => {
-          if (typeof id !== 'string' || id === '') return Promise.resolve(null)
-          if (Array.isArray(branches[id])) return Promise.resolve(branches[id])
-          const pending = branchPromisesRef.current.get(id)
-          if (pending !== undefined) return pending
-          setBranchLoading((previous) => ({ ...previous, [id]: true }))
-          setBranchErrors((previous) => {
-            if (previous[id] === undefined) return previous
-            const next = { ...previous }
-            delete next[id]
-            return next
-          })
-          const controller = new AbortController()
-          branchAbortRef.current.set(id, controller)
-          let timedOut = false
-          const timeoutId = window.setTimeout(() => {
-            timedOut = true
-            try {
-              controller.abort()
-            } catch {
-              /* ignore */
-            }
-          }, 8000)
-          const promise = getJson(
-            `${API_TEAM}?sessionId=${encodeURIComponent(sessionId)}&parentId=${encodeURIComponent(id)}`,
-            { signal: controller.signal },
-          )
-            .then((payload) => {
-              if (!mountedRef.current) return null
-              const children = Array.isArray(payload?.nodes) ? payload.nodes : []
-              setBranches((previous) => ({ ...previous, [id]: children }))
-              return children
-            })
-            .catch((failure) => {
-              if (failure?.name === 'AbortError') {
-                if (!timedOut || !mountedRef.current) return null
-                setBranchErrors((previous) => ({ ...previous, [id]: t('team.timeout') }))
-                return null
-              }
-              if (!mountedRef.current) return null
-              setBranchErrors((previous) => ({ ...previous, [id]: describeError(failure) }))
-              return null
-            })
-            .finally(() => {
-              window.clearTimeout(timeoutId)
-              if (branchAbortRef.current.get(id) === controller) {
-                branchAbortRef.current.delete(id)
-              }
-              branchPromisesRef.current.delete(id)
-              if (!mountedRef.current) return
-              setBranchLoading((previous) => {
-                if (previous[id] !== true) return previous
-                const next = { ...previous }
-                delete next[id]
-                return next
-              })
-            })
-          branchPromisesRef.current.set(id, promise)
-          return promise
-        },
-        [branches, sessionId],
-      )
-
-      const revealPath = useCallback(
-        async (trail) => {
-          if (!Array.isArray(trail) || trail.length <= 1) return
-          for (let index = 1; index < trail.length - 1; index += 1) {
-            const parent = trail[index]
-            const children = await ensureBranch(parent)
-            if (children === null || !mountedRef.current) return
-            setExpanded((previous) => ({ ...previous, [parent]: true }))
-          }
-          if (!mountedRef.current) return
-          window.setTimeout(() => {
-            try {
-              const node = dialogRef.current?.querySelector('.asa-team-row[data-current="true"]')
-              node?.scrollIntoView({ block: 'center' })
-            } catch {
-              /* scrolling is best effort */
-            }
-          }, 80)
-        },
-        [ensureBranch],
-      )
-      revealPathRef.current = revealPath
-
-      const toggleBranch = useCallback(
-        (node) => {
-          const id = typeof node?.id === 'string' ? node.id : ''
-          if (id === '') return
-          if (expanded[id] === true) {
-            setExpanded((previous) => ({ ...previous, [id]: false }))
-            return
-          }
-          if (Array.isArray(branches[id])) {
-            setExpanded((previous) => ({ ...previous, [id]: true }))
-            return
-          }
-          void ensureBranch(id).then((children) => {
-            if (children === null || !mountedRef.current) return
-            setExpanded((previous) => ({ ...previous, [id]: true }))
-          })
-        },
-        [branches, ensureBranch, expanded],
-      )
-
-      useEffect(() => {
-        if (!open) return undefined
-        measure()
-        pausedRef.current = false
-        void load()
-        const timer = window.setInterval(() => {
-          if (!pausedRef.current) void load()
-        }, 5000)
-        return () => {
-          window.clearInterval(timer)
-          inflightRef.current = false
-          try {
-            abortRef.current?.abort()
-          } catch {
-            /* ignore */
-          }
-          for (const controller of branchAbortRef.current.values()) {
-            try {
-              controller.abort()
-            } catch {
-              /* ignore */
-            }
-          }
-          branchAbortRef.current.clear()
-        }
-      }, [open, load, measure])
 
       useEffect(() => {
         if (!open) return undefined
@@ -1532,188 +1123,98 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
         }
       }, [open, measure])
 
+      const choose = useCallback(async (workflow) => {
+        if (switching !== '') return
+        if (!workflow || typeof workflow.id !== 'string' || workflow.id === '') return
+        if (workflow.id === activeId) {
+          setOpen(false)
+          return
+        }
+        setSwitchError(null)
+        setSwitching(workflow.id)
+        try {
+          const payload = await postJson(API_WORKFLOW_ACTIVATE, { id: workflow.id })
+          if (!mountedRef.current) return
+          const nextId = typeof payload?.activeWorkflowId === 'string' ? payload.activeWorkflowId : workflow.id
+          setActiveId(nextId)
+          setWorkflows((list) => list.map((item) => ({ ...item, active: item.id === nextId })))
+          setOpen(false)
+        } catch (failure) {
+          if (mountedRef.current) setSwitchError(failure)
+        } finally {
+          if (mountedRef.current) setSwitching('')
+        }
+      }, [switching, activeId])
+
+      const active = workflows.find((workflow) => workflow.id === activeId)
+      const activeName = active && typeof active.name === 'string' ? active.name : ''
+      const label = activeName === '' ? t('workflow.switch') : `${t('workflow.label')} · ${activeName}`
       const button = h(
         'button',
         {
           ref: buttonRef,
           type: 'button',
-          className: 'asa-team-button',
+          className: 'asa-wf-button',
           'aria-haspopup': 'dialog',
           'aria-expanded': open ? 'true' : 'false',
-          title: t('team.button'),
+          'aria-busy': switching !== '' ? 'true' : undefined,
+          title: activeName === '' ? t('workflow.switch') : `${t('workflow.switch')} · ${activeName}`,
           onClick: () => {
             if (open) {
               setOpen(false)
               return
             }
             measure()
+            setSwitchError(null)
             setOpen(true)
+            void load()
           },
         },
-        icon('teamTree', 14),
-        h('span', { className: 'asa-team-button-label' }, t('team.button')),
+        h('span', { className: 'asa-wf-button-icon' }, icon('workflow', 14)),
+        h('span', { className: 'asa-wf-button-label' }, label),
+        h('span', { className: 'asa-wf-caret' }, icon('chevron', 12)),
       )
 
-      const openNode = useCallback(
-        (node) => {
-          if (typeof teamOpenSession !== 'function') return
-          if (!node || typeof node.id !== 'string' || node.id === '') return
-          if (node.kind === 'diagnostic' || node.mode === 'external') return
-          const target =
-            typeof node.parentId === 'string' && node.parentId !== '' && node.mode !== 'unknown'
-              ? { parentSessionId: node.parentId, childSessionId: node.id, mode: node.mode }
-              : node.id
-          // `node.id` is the child Session the header will report next, so the
-          // reopen hand-off stays valid for both the address and the id fallback.
-          requestTeamReopen(node.id)
-          const opened = teamOpenSession(target) !== false
-          if (!opened && target !== node.id) teamOpenSession(node.id)
-        },
-        [],
-      )
-
-      const loadedNodes = []
-      const seenNodes = new Set()
-      for (const list of Object.values(branches)) {
-        if (!Array.isArray(list)) continue
-        for (const node of list) {
-          if (!node || typeof node.id !== 'string' || seenNodes.has(node.id)) continue
-          seenNodes.add(node.id)
-          loadedNodes.push(node)
-        }
-      }
-      const running = loadedNodes.filter(
-        (node) => node.kind === 'child' && teamNodeRunning(sessionStatuses, sessionSummaries, node.id),
-      ).length
-      const total = loadedNodes.filter((node) => node.kind === 'child').length
-      const currentId = data?.currentId ?? sessionId
-      const rootId = data?.rootId ?? sessionId
-      const rootLabel = data?.rootTitle || (rootId === currentId ? t('team.currentSession') : t('team.main'))
-      const rootChildren = Array.isArray(branches[rootId]) ? branches[rootId] : []
-
-      const renderNode = (node, depth) => {
-        if (depth > 32) return null
-        const id = typeof node?.id === 'string' ? node.id : ''
-        if (id === '') return null
-        const children = Array.isArray(branches[id]) ? branches[id] : null
-        const loaded = children !== null
-        const isOpen = expanded[id] === true && loaded
-        const isLoading = branchLoading[id] === true
-        const branchError = branchErrors[id]
-        const isCurrent = id === currentId
-        const diagnostic = node.kind === 'diagnostic'
-        const expandable = !diagnostic && node.mode !== 'external'
-        const label = node.label || node.name || shortId(id)
-        const summary = sessionSummaries?.[id]
-        const isRunning = teamNodeRunning(sessionStatuses, sessionSummaries, id)
-        const completed = !isRunning && !diagnostic && node.mode !== 'external' && teamNodeDone(summary)
-        const activity = isRunning ? 'running' : 'inactive'
-        const durationText = formatTeamDuration(teamActivityDuration(summary, activity, now))
-        const tokenText = formatTeamTokens(teamTokenTotal(summary))
-        const dotClass = isRunning
-          ? 'asa-team-dot-running'
-          : completed
-            ? 'asa-team-dot-done'
-            : 'asa-team-dot-idle'
-        const dotLabel = isRunning
-          ? t('team.running')
-          : completed
-            ? t('team.done')
-            : t('team.idle')
-        const meta = diagnostic
-          ? t('team.diagnostic', { reason: node.reason ?? '' })
-          : `${tokenText} · ${durationText}`
-        // Hovering a conversation shows when it started, not the metrics that
-        // already sit in the visible meta text.
-        const metaTitle = `${t('team.startedAt')}: ${formatTeamStartedAt(node.createdAt)}`
+      const rows = workflows.map((workflow) => {
+        const id = typeof workflow?.id === 'string' ? workflow.id : ''
+        const isActive = id === activeId
+        const isSwitching = switching === id
+        const description = typeof workflow?.description === 'string' ? workflow.description : ''
         return h(
-          'li',
+          'button',
           {
-            key: id,
-            className: 'asa-team-node',
-            'data-diagnostic': diagnostic ? 'true' : 'false',
-          },
-          h(
-            'div',
-            {
-              className: 'asa-team-row',
-              'data-current': isCurrent ? 'true' : 'false',
-              title: metaTitle,
+            key: id || workflow?.name,
+            type: 'button',
+            className: 'asa-wf-item',
+            role: 'menuitemradio',
+            'aria-checked': isActive ? 'true' : 'false',
+            disabled: switching !== '',
+            title: description !== '' ? description : undefined,
+            onClick: () => {
+              void choose(workflow)
             },
-            expandable
-              ? h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'asa-team-toggle',
-                    'aria-expanded': isOpen ? 'true' : 'false',
-                    'aria-label': isOpen ? t('team.collapse') : t('team.expand'),
-                    title: isOpen ? t('team.collapse') : t('team.expand'),
-                    onClick: (event) => {
-                      event.preventDefault()
-                      event.stopPropagation()
-                      toggleBranch(node)
-                    },
-                  },
-                  icon('chevron', 12),
-                )
-              : h('span', { className: 'asa-team-toggle asa-team-toggle-empty' }),
-            (() => {
-              const pieces = [
-                h('span', {
-                  key: 'dot',
-                  className: `asa-team-dot ${dotClass}`,
-                  'aria-label': dotLabel,
-                }),
-                h('span', { key: 'name', className: 'asa-team-name' }, label),
-                isCurrent
-                  ? h('span', { key: 'current', className: 'asa-team-current' }, t('team.current'))
-                  : null,
-                h(
-                  'span',
-                  { key: 'meta', className: `asa-team-meta${diagnostic ? ' asa-team-warn' : ''}`, title: metaTitle },
-                  meta,
-                ),
-                loaded && children.length > 0
-                  ? h('span', { key: 'count', className: 'asa-team-count' }, String(children.length))
-                  : null,
-              ]
-              if (diagnostic || node.mode === 'external' || typeof teamOpenSession !== 'function') {
-                return h('div', { className: 'asa-team-open asa-team-open-static' }, pieces)
-              }
-              return h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'asa-team-open',
-                  title: metaTitle,
-                  onClick: (event) => {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    openNode(node)
-                  },
-                },
-                pieces,
-              )
-            })(),
+          },
+          h('span', { className: 'asa-wf-check' }, isActive ? icon('check', 13) : null),
+          h(
+            'span',
+            { className: 'asa-wf-item-text' },
+            h(
+              'span',
+              { className: 'asa-wf-item-name' },
+              typeof workflow?.name === 'string' && workflow.name !== '' ? workflow.name : id,
+            ),
+            description !== '' ? h('span', { className: 'asa-wf-item-desc' }, description) : null,
           ),
-          isLoading ? h('div', { className: 'asa-team-branch-loading' }, t('team.loading')) : null,
-          branchError ? h('div', { className: 'asa-team-branch-error' }, branchError) : null,
-          isOpen && children.length > 0
-            ? h('ul', { className: 'asa-team-branch' }, children.map((child) => renderNode(child, depth + 1)))
-            : null,
-          isOpen && children.length === 0
-            ? h('div', { className: 'asa-team-branch-empty' }, t('team.emptyBranch'))
-            : null,
+          isSwitching ? h(Spinner) : null,
         )
-      }
+      })
 
       const panel = h(
         'dialog',
         {
           ref: dialogRef,
-          className: 'asa-team-panel asa-team-dialog',
-          'aria-label': t('team.title'),
+          className: 'asa-wf-panel asa-wf-dialog',
+          'aria-label': t('workflow.switch'),
           onClick: (event) => {
             if (event.target === event.currentTarget) setOpen(false)
           },
@@ -1728,81 +1229,51 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
                 width: `${anchor.width}px`,
                 maxHeight: `${anchor.maxHeight}px`,
               }
-            : { top: '64px', right: '16px', width: '380px', maxHeight: '60vh' },
+            : { top: '64px', right: '16px', width: '280px', maxHeight: '60vh' },
         },
         h(
           'div',
-          { className: 'asa-team-head' },
-          h('span', { className: 'asa-team-head-icon' }, icon('teamTree', 14)),
-          h('span', { className: 'asa-team-head-title' }, t('team.title')),
-          h('span', { className: 'asa-team-summary' }, t('team.summary', { running, total })),
-          h(IconButton, {
-            iconName: 'refresh',
-            label: t('team.refresh'),
-            onClick: refreshTeam,
-            disabled: status === 'loading' || status === 'refreshing',
-          }),
+          { className: 'asa-wf-head' },
+          h(
+            'div',
+            { className: 'asa-wf-head-text' },
+            h('span', { className: 'asa-wf-head-title' }, t('workflow.title')),
+            h('span', { className: 'asa-wf-head-hint' }, t('workflow.switchHint')),
+          ),
           h(IconButton, {
             iconName: 'close',
-            label: t('team.close'),
+            label: t('action.cancel'),
             onClick: () => setOpen(false),
           }),
         ),
         h(
           'div',
-          { className: 'asa-team-body' },
-          (status === 'loading' || status === 'refreshing') && data === null
-            ? h('div', { className: 'asa-team-state' }, t('team.loading'))
+          { className: 'asa-wf-body', role: 'menu', 'aria-label': t('workflow.switch') },
+          status === 'loading' && workflows.length === 0
+            ? h('div', { className: 'asa-wf-state' }, h(Spinner), h('span', null, t('workflow.switchLoading')))
             : null,
-          status === 'timeout' && data === null
+          status === 'error' && workflows.length === 0
             ? h(
                 'div',
-                { className: 'asa-team-state' },
-                h('span', { className: 'asa-team-error-title' }, t('team.timeout')),
-                h(Button, { label: t('team.retry'), onClick: refreshTeam }),
+                { className: 'asa-wf-state asa-wf-error' },
+                h('span', null, t('workflow.switchError')),
+                h(Button, {
+                  label: t('panel.retry'),
+                  onClick: () => {
+                    void load()
+                  },
+                }),
               )
             : null,
-          status === 'error' && data === null
-            ? h(
-                'div',
-                { className: 'asa-team-state asa-team-error' },
-                h('span', { className: 'asa-team-error-title' }, t('team.error')),
-                error ? h('span', { className: 'asa-team-error-detail' }, describeError(error)) : null,
-                h(Button, { label: t('team.retry'), onClick: refreshTeam }),
-              )
+          status === 'ready' && workflows.length === 0
+            ? h('div', { className: 'asa-wf-state' }, t('workflow.switchEmpty'))
             : null,
-          data !== null
-            ? h(
-                'div',
-                { className: 'asa-team-tree-wrap' },
-                h(
-                  'div',
-                  { className: 'asa-team-root-row' },
-                  h('span', { className: 'asa-team-root-mark' }, icon('teamTree', 13)),
-                  h('span', { className: 'asa-team-name asa-team-root-name' }, rootLabel),
-                  rootId === currentId
-                    ? h('span', { className: 'asa-team-current' }, t('team.current'))
-                    : null,
-                  h('span', { className: 'asa-team-meta' }, shortId(rootId)),
-                ),
-                rootChildren.length > 0
-                  ? h(
-                      'ul',
-                      { className: 'asa-team-tree' },
-                      rootChildren.map((node) => renderNode(node, 1)),
-                    )
-                  : h('div', { className: 'asa-team-empty' }, t('team.empty')),
-                data.truncated
-                  ? h(
-                      'div',
-                      { className: 'asa-team-truncated' },
-                      t('team.truncated', { count: loadedNodes.length }),
-                    )
-                  : null,
-              )
+          rows,
+          status === 'error' && workflows.length > 0
+            ? h('div', { className: 'asa-wf-note asa-wf-error' }, t('workflow.switchError'))
             : null,
-          status === 'error' && data !== null
-            ? h('div', { className: 'asa-team-error asa-team-error-inline' }, t('team.error'))
+          switchError !== null
+            ? h('div', { className: 'asa-wf-note asa-wf-error', role: 'alert' }, describeError(switchError))
             : null,
         ),
       )
@@ -4173,81 +3644,51 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
 .asa-spinner { width:18px; height:18px; border-radius:50%; border:2px solid var(--dsw-alias-border-l2,#c9c9d2);
   border-top-color:var(--dsw-alias-brand-primary,#3b6ef5); animation:asa-spin .8s linear infinite; }
 @keyframes asa-spin { to { transform:rotate(360deg); } }
-.asa-team-button { display:inline-flex; align-items:center; gap:6px; height:28px; padding:0 9px; margin-right:2px;
-  border-radius:8px; border:1px solid transparent; background:transparent; color:var(--dsw-alias-label-secondary,#6b6b76);
-  font:inherit; font-size:12px; cursor:pointer; white-space:nowrap; flex:none; -webkit-app-region:no-drag; }
-.asa-team-button:hover { background:var(--dsw-alias-bg-layer-2,#ececf1); color:var(--dsw-alias-label-primary,#1b1b1f); }
-.asa-team-button[aria-expanded="true"] { background:var(--dsw-alias-bg-layer-2,#ececf1); color:var(--dsw-alias-label-primary,#1b1b1f); }
-.asa-team-button-label { line-height:1; }
-.asa-team-panel { position:fixed; z-index:80; display:flex; flex-direction:column; overflow:hidden;
+.asa-wf-button { display:inline-flex; align-items:center; gap:6px; height:28px; padding:0 8px; margin-right:2px;
+  max-width:260px; border-radius:8px; border:1px solid transparent; background:transparent;
+  color:var(--dsw-alias-label-secondary,#6b6b76); font:inherit; font-size:12px; cursor:pointer;
+  white-space:nowrap; flex:none; -webkit-app-region:no-drag; }
+.asa-wf-button:hover, .asa-wf-button[aria-expanded="true"] { background:var(--dsw-alias-bg-layer-2,#ececf1); color:var(--dsw-alias-label-primary,#1b1b1f); }
+.asa-wf-button[aria-busy="true"] { opacity:.65; }
+.asa-wf-button-icon { display:inline-flex; flex:none; }
+.asa-wf-button-label { line-height:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.asa-wf-caret { display:inline-flex; flex:none; }
+.asa-wf-caret svg { transform:rotate(90deg); transition:transform .12s ease; }
+.asa-wf-button[aria-expanded="true"] .asa-wf-caret svg { transform:rotate(-90deg); }
+.asa-wf-panel { position:fixed; z-index:80; display:flex; flex-direction:column; overflow:hidden;
   border:1px solid var(--dsw-alias-border-l1,#e4e4ea); border-radius:12px;
   background:var(--dsw-specific-menu,var(--dsw-menu-surface-fill,#303136a3));
   backdrop-filter:var(--dsw-menu-backdrop-filter); -webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);
   color:var(--dsw-alias-label-primary,#1b1b1f); box-shadow:0 12px 32px rgba(0,0,0,.28); -webkit-app-region:no-drag; }
-.asa-team-dialog { margin:0; inset:auto; padding:0; max-width:calc(100vw - 24px); }
-.asa-team-dialog:not([open]) { display:none; }
-.asa-team-dialog::backdrop { background:transparent; }
-.asa-team-panel:focus { outline:none; }
-.asa-team-head { flex:none; display:flex; align-items:center; gap:7px; padding:9px 10px;
+.asa-wf-dialog { margin:0; inset:auto; padding:0; max-width:calc(100vw - 24px); }
+.asa-wf-dialog:not([open]) { display:none; }
+.asa-wf-dialog::backdrop { background:transparent; }
+.asa-wf-panel:focus { outline:none; }
+.asa-wf-head { flex:none; display:flex; align-items:flex-start; gap:8px; padding:10px 10px 8px;
   border-bottom:1px solid var(--dsw-alias-border-l1,#e4e4ea); background:transparent; }
-.asa-team-head-icon { display:inline-flex; color:var(--dsw-alias-label-secondary,#6b6b76); }
-.asa-team-head-title { font-size:13px; font-weight:600; white-space:nowrap; }
-.asa-team-summary { flex:1; min-width:0; font-size:11px; color:var(--dsw-alias-label-secondary,#6b6b76);
-  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.asa-team-body { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:8px 8px 10px; }
-.asa-team-state { display:flex; flex-direction:column; align-items:flex-start; gap:8px; padding:14px 8px;
-  font-size:12px; color:var(--dsw-alias-label-secondary,#6b6b76); }
-.asa-team-error { color:var(--dsw-alias-state-error-primary,#c0392b); }
-.asa-team-error-title { font-weight:600; }
-.asa-team-error-detail { font-size:11px; word-break:break-word; }
-.asa-team-error-inline { margin-top:8px; padding:6px 8px; font-size:11px; }
-.asa-team-tree-wrap { min-height:0; }
-.asa-team-root-row { display:flex; align-items:center; gap:7px; padding:6px 7px; margin-bottom:4px;
-  border-bottom:1px solid var(--dsw-alias-border-l1,#e4e4ea); }
-.asa-team-root-mark { display:inline-flex; color:var(--dsw-alias-brand-primary,#3b6ef5); }
-.asa-team-root-name { font-weight:600; }
-.asa-team-tree { list-style:none; margin:0 0 0 6px; padding:0 0 0 12px;
-  border-left:1px solid var(--dsw-alias-border-l2,#c9c9d2); }
-.asa-team-branch { list-style:none; margin:0; padding:0 0 0 14px;
-  border-left:1px solid var(--dsw-alias-border-l2,#c9c9d2); }
-.asa-team-node { position:relative; padding-left:12px; }
-.asa-team-node::before { content:''; position:absolute; left:0; top:15px; width:11px;
-  border-top:1px solid var(--dsw-alias-border-l2,#c9c9d2); }
-.asa-team-row { display:flex; align-items:center; gap:6px; min-width:0; padding:4px 6px; border-radius:6px; }
-.asa-team-row:hover { background:var(--dsw-alias-bg-layer-2,#ececf1); }
-.asa-team-row[data-current="true"] { background:var(--dsw-alias-bg-layer-2,#ececf1); }
-.asa-team-open { display:flex; align-items:center; gap:6px; flex:1; min-width:0; padding:0; margin:0;
-  border:none; background:none; color:inherit; font:inherit; text-align:left; cursor:pointer; }
-.asa-team-open-static { cursor:default; }
-.asa-team-open:focus-visible { outline:2px solid var(--dsw-alias-brand-primary,#3b6ef5); outline-offset:2px; border-radius:4px; }
-.asa-team-toggle { display:inline-flex; align-items:center; justify-content:center; width:16px; height:16px;
-  flex:none; padding:0; border:none; border-radius:4px; background:none;
-  color:var(--dsw-alias-label-secondary,#6b6b76); cursor:pointer; -webkit-app-region:no-drag; }
-.asa-team-toggle:hover { background:var(--dsw-alias-bg-layer-2,#ececf1); color:var(--dsw-alias-label-primary,#1b1b1f); }
-.asa-team-toggle svg { transition:transform .12s ease; }
-.asa-team-toggle[aria-expanded="true"] svg { transform:rotate(90deg); }
-.asa-team-toggle-empty { visibility:hidden; }
-.asa-team-branch-loading, .asa-team-branch-empty, .asa-team-branch-error {
-  margin:0 0 2px 22px; font-size:10.5px; line-height:1.5; color:var(--dsw-alias-label-secondary,#6b6b76); }
-.asa-team-branch-error { color:var(--dsw-alias-state-error-primary,#c0392b); }
-.asa-team-dot { flex:none; width:7px; height:7px; border-radius:50%; }
-.asa-team-dot-running { background:var(--dsw-alias-state-success-primary,#2e8b57); }
-.asa-team-dot-done { background:transparent; box-sizing:border-box;
-  border:1.5px solid var(--dsw-alias-state-success-primary,#2e8b57); }
-.asa-team-dot-idle { background:var(--dsw-alias-state-idle-primary,#8a8a95); }
-.asa-team-name { font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.asa-team-current { flex:none; padding:0 5px; border-radius:999px; border:1px solid var(--dsw-alias-brand-primary,#3b6ef5);
-  color:var(--dsw-alias-brand-primary,#3b6ef5); font-size:10px; line-height:16px; }
-.asa-team-meta { margin-left:auto; font-size:10.5px; color:var(--dsw-alias-label-secondary,#6b6b76);
-  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:62%; font-variant-numeric:tabular-nums; }
-.asa-team-warn { color:var(--dsw-alias-state-warn-primary,#a4760c); }
-.asa-team-count { flex:none; min-width:16px; height:16px; padding:0 4px; border-radius:999px;
-  background:var(--dsw-alias-bg-layer-2,#ececf1); color:var(--dsw-alias-label-secondary,#6b6b76);
-  font-size:10px; line-height:16px; text-align:center; }
-.asa-team-empty { padding:14px 8px; font-size:12px; color:var(--dsw-alias-label-secondary,#6b6b76); }
-.asa-team-truncated { margin-top:8px; font-size:10.5px; color:var(--dsw-alias-state-warn-primary,#a4760c); }
+.asa-wf-head-text { flex:1; min-width:0; display:flex; flex-direction:column; gap:3px; }
+.asa-wf-head-title { font-size:13px; font-weight:600; white-space:nowrap; }
+.asa-wf-head-hint { font-size:10.5px; line-height:1.5; color:var(--dsw-alias-label-secondary,#6b6b76); }
+.asa-wf-body { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; display:flex;
+  flex-direction:column; gap:2px; padding:6px; }
+.asa-wf-item { display:flex; align-items:center; gap:8px; width:100%; min-height:30px; padding:6px 8px;
+  border:none; border-radius:7px; background:transparent; color:inherit; font:inherit; text-align:left;
+  cursor:pointer; -webkit-app-region:no-drag; }
+.asa-wf-item:hover:not(:disabled), .asa-wf-item[aria-checked="true"] { background:var(--dsw-alias-bg-layer-2,#ececf1); }
+.asa-wf-item:disabled { cursor:default; }
+.asa-wf-item:focus-visible { outline:2px solid var(--dsw-alias-brand-primary,#3b6ef5); outline-offset:-2px; }
+.asa-wf-check { display:inline-flex; align-items:center; justify-content:center; width:14px; height:14px; flex:none;
+  color:var(--dsw-alias-brand-primary,#3b6ef5); }
+.asa-wf-item-text { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+.asa-wf-item-name { font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.asa-wf-item-desc { font-size:10.5px; color:var(--dsw-alias-label-secondary,#6b6b76); overflow:hidden;
+  text-overflow:ellipsis; white-space:nowrap; }
+.asa-wf-state { display:flex; align-items:center; gap:8px; padding:12px 8px; font-size:12px;
+  color:var(--dsw-alias-label-secondary,#6b6b76); }
+.asa-wf-error { color:var(--dsw-alias-state-error-primary,#c0392b); }
+.asa-wf-note { padding:6px 8px; font-size:11px; line-height:1.5; }
 @media (max-width: 720px) {
-  .asa-team-panel { right:8px !important; }
+  .asa-wf-panel { right:8px !important; }
 }
 @media (max-width: 860px) {
   .asa-body { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) minmax(0,1fr); overflow:auto; }
@@ -4259,24 +3700,9 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
     /* ------------------------------------------------------------------ apply */
 
     return {
-      inject: ['slots', 'uiWorkspace'],
+      inject: ['slots'],
       apply(ctx) {
         const disposers = []
-        try {
-          const uiWorkspace = ctx.uiWorkspace ?? ctx.get('uiWorkspace', false)
-          if (uiWorkspace && typeof uiWorkspace.openSession === 'function') {
-            teamOpenSession = (target) => {
-              try {
-                uiWorkspace.openSession(target)
-                return true
-              } catch {
-                return false
-              }
-            }
-          }
-        } catch {
-          /* the optional navigation service is absent */
-        }
         const locale = (() => {
           try {
             return ctx.get('locale', false)
@@ -4338,11 +3764,11 @@ const API_WORKFLOW_COPY = '/api/dsh-agent-skill/workflows/copy'
             ctx.slots.register(
               {
                 name: 'conversation.session.header.utilities',
-                id: 'agent-team',
+                id: 'workflow-switcher',
                 order: 50,
-                label: () => t('team.button'),
+                label: () => t('workflow.switch'),
               },
-              AgentTeamButton,
+              WorkflowSwitcherButton,
             ),
           ),
         )

@@ -47,13 +47,13 @@ const ROUTE_BASE = '/api/dsh-agent-skill'
 const STATE_ROUTE = `${ROUTE_BASE}/state`
 const MODEL_ROUTE = `${ROUTE_BASE}/model`
 const SKILL_ROUTE = `${ROUTE_BASE}/skill`
-const TEAM_ROUTE = `${ROUTE_BASE}/team`
 const AGENT_SAVE_ROUTE = `${ROUTE_BASE}/agents/save`
 const AGENT_DELETE_ROUTE = `${ROUTE_BASE}/agents/delete`
 const AGENT_ARRANGE_ROUTE = `${ROUTE_BASE}/agents/arrange`
 const SKILL_SAVE_ROUTE = `${ROUTE_BASE}/skills/save`
 const SKILL_DELETE_ROUTE = `${ROUTE_BASE}/skills/delete`
 const SKILL_ARRANGE_ROUTE = `${ROUTE_BASE}/skills/arrange`
+const WORKFLOWS_ROUTE = `${ROUTE_BASE}/workflows`
 const WORKFLOW_SAVE_ROUTE = `${ROUTE_BASE}/workflows/save`
 const WORKFLOW_ACTIVATE_ROUTE = `${ROUTE_BASE}/workflows/activate`
 const WORKFLOW_DELETE_ROUTE = `${ROUTE_BASE}/workflows/delete`
@@ -73,7 +73,6 @@ const MAX_WORKFLOW_CI_CHARS = 8_000
 const MAX_AGENT_NAME = 48
 const MAX_LISTED_SESSIONS = 400
 const MAX_TITLED_SESSIONS = 200
-const MAX_TEAM_NODES = 500
 
 /* ------------------------------------------------------------------ paths */
 
@@ -1693,124 +1692,6 @@ export function apply(ctx) {
     }
   }
 
-  /**
-   * Read one session's direct subagent catalog. The child catalog is a session
-   * projection: a live parent answers from memory, while a cold parent pays for
-   * its own log only when the user expands that branch. Walking the whole tree
-   * eagerly is what made the panel take seconds for a long-lived conversation.
-   */
-  const readSubagentChildren = async (sessionQuery, sessionId) => {
-    const observation = await sessionQuery.observeSession(sessionId)
-    try {
-      const catalog = observation?.projections?.values?.subagentCatalog
-      if (catalog === undefined) throw new Error('subagent catalog projection unavailable')
-      return Array.isArray(catalog) ? catalog : []
-    } finally {
-      try {
-        const dispose = Symbol.dispose === undefined ? undefined : observation?.[Symbol.dispose]
-        if (typeof dispose === 'function') dispose.call(observation)
-      } catch {
-        /* observation cleanup is best effort */
-      }
-    }
-  }
-
-  const handleTeam = async (request, response) => {
-    if (!methodAllowed(request, response, ['GET', 'HEAD'])) return
-    const url = requestUrl(request)
-    const sessionId = (url?.searchParams.get('sessionId') ?? '').trim()
-    if (sessionId === '') {
-      sendJson(request, response, 400, { error: 'session-required' })
-      return
-    }
-    const sessionQuery = useService(ctx, 'sessionQuery')
-    if (!sessionQuery || typeof sessionQuery.observeSession !== 'function') {
-      sendJson(request, response, 503, { error: 'team-unavailable' })
-      return
-    }
-    let rootId = sessionId
-    let trail = [sessionId]
-    if (typeof sessionQuery.traceSession === 'function') {
-      try {
-        const trace = await sessionQuery.traceSession(sessionId)
-        if (trace?.complete === true) {
-          const traceRoot = trace.root?.header?.id
-          if (typeof traceRoot === 'string' && traceRoot !== '') rootId = traceRoot
-          const ancestors = Array.isArray(trace.ancestors)
-            ? trace.ancestors
-                .map((record) => record?.header?.id)
-                .filter((id) => typeof id === 'string' && id !== '')
-            : []
-          // `traceSession` walks from the current session up to the root; the
-          // panel needs the opposite order (root first) for its reveal path.
-          const path = ancestors.slice().reverse()
-          if (path[0] !== rootId) path.unshift(rootId)
-          if (!path.includes(sessionId)) path.push(sessionId)
-          trail = path
-        }
-      } catch {
-        /* fall back to the current session */
-      }
-    }
-    const requestedParent = (url?.searchParams.get('parentId') ?? '').trim()
-    const parentId = requestedParent === '' ? rootId : requestedParent
-    let entries
-    try {
-      entries = await readSubagentChildren(sessionQuery, parentId)
-    } catch (error) {
-      logWarn(`team list failed: ${error instanceof Error ? error.message : String(error)}`)
-      sendJson(request, response, 500, { error: 'team-unavailable' })
-      return
-    }
-    const sessions = useService(ctx, 'sessions')
-    const isLive = (id) => {
-      try {
-        return sessions?.get?.(id) !== undefined
-      } catch {
-        return false
-      }
-    }
-    const rows = Array.isArray(entries) ? entries : []
-    const nodes = rows
-      .slice(0, MAX_TEAM_NODES)
-      .map((entry) => {
-        const id = String(entry?.id ?? '')
-        const activity =
-          entry?.activity === 'running' || entry?.activity === 'inactive'
-            ? entry.activity
-            : isLive(id)
-              ? 'running'
-              : 'inactive'
-        return {
-          id,
-          parentId,
-          depth: 1,
-          path: typeof entry?.path === 'string' ? entry.path : undefined,
-          kind: entry?.kind === 'diagnostic' ? 'diagnostic' : 'child',
-          activity,
-          mode: typeof entry?.mode === 'string' ? entry.mode : 'unknown',
-          createdAt:
-            typeof entry?.createdAt === 'number' && Number.isFinite(entry.createdAt)
-              ? entry.createdAt
-              : undefined,
-          label: typeof entry?.label === 'string' ? entry.label : undefined,
-          name: typeof entry?.name === 'string' ? entry.name : undefined,
-          hasChildren: entry?.hasChildren === true,
-          reason: typeof entry?.reason === 'string' ? entry.reason : undefined,
-        }
-      })
-      .filter((node) => node.id !== '')
-    sendJson(request, response, 200, {
-      rootId,
-      currentId: sessionId,
-      parentId,
-      trail,
-      nodes,
-      truncated: rows.length > MAX_TEAM_NODES,
-      updatedAt: Date.now(),
-    })
-  }
-
   const handleModel = async (request, response) => {
     if (!methodAllowed(request, response, ['GET', 'HEAD'])) return
     const url = requestUrl(request)
@@ -1988,6 +1869,31 @@ export function apply(ctx) {
   }
 
   /* ---------------------------------------------------------- workflows */
+
+  /**
+   * Metadata-only workflow list for the conversation-header switcher. Reading
+   * the workflow store is cheap; deliberately do not collect agents, skills,
+   * models or sessions here.
+   */
+  const handleWorkflowList = async (request, response) => {
+    if (!methodAllowed(request, response, ['GET', 'HEAD'])) return
+    try {
+      const store = await ensureWorkflowStore()
+      sendJson(request, response, 200, {
+        version: 1,
+        activeId: activeWorkflowId,
+        defaultId: DEFAULT_WORKFLOW_ID,
+        workflows: store.workflows.map((workflow) => ({
+          id: workflow.id,
+          name: workflow.name,
+          description: workflow.description,
+          active: workflow.id === activeWorkflowId,
+        })),
+      })
+    } catch (error) {
+      sendJson(request, response, 500, { error: error instanceof Error ? error.message : 'workflows-failed' })
+    }
+  }
 
   const workflowNameTaken = (store, name, exceptId) =>
     store.workflows.some(
@@ -2634,7 +2540,7 @@ export function apply(ctx) {
     ctx.effect(() => {
       const disposers = [
         webServer.register({ kind: 'exact', path: STATE_ROUTE, handler: fenced(handleState) }),
-        webServer.register({ kind: 'exact', path: TEAM_ROUTE, handler: fenced(handleTeam) }),
+        webServer.register({ kind: 'exact', path: WORKFLOWS_ROUTE, handler: fenced(handleWorkflowList) }),
         webServer.register({ kind: 'exact', path: MODEL_ROUTE, handler: fenced(handleModel) }),
         webServer.register({ kind: 'exact', path: SKILL_ROUTE, handler: fenced(handleReadSkill) }),
         webServer.register({ kind: 'exact', path: AGENT_SAVE_ROUTE, handler: fenced(handleSaveAgent) }),

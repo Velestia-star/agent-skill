@@ -20,7 +20,7 @@ const plugin = await import(new URL('../index.js', import.meta.url))
 
 const ROUTES = {
   state: '/api/dsh-agent-skill/state',
-  team: '/api/dsh-agent-skill/team',
+  workflows: '/api/dsh-agent-skill/workflows',
   model: '/api/dsh-agent-skill/model',
   skill: '/api/dsh-agent-skill/skill',
   agentSave: '/api/dsh-agent-skill/agents/save',
@@ -49,11 +49,6 @@ function makeHarness({ workspaces = [], sessions = [], liveAgents = [] } = {}) {
     activation: undefined,
     section: undefined,
     commands: new Map(),
-    teamNodes: [],
-    teamCatalog: {},
-    teamError: false,
-    traceRoot: null,
-    traceAncestors: [],
   }
 
   const services = {
@@ -137,24 +132,6 @@ function makeHarness({ workspaces = [], sessions = [], liveAgents = [] } = {}) {
           status: 'fulfilled',
           value: { session: { id }, title: { title: `title:${id}` } },
         })),
-      traceSession: async (sessionId) => {
-        const rootId = state.traceRoot ?? sessionId
-        return {
-          target: { header: { id: sessionId } },
-          ancestors: state.traceAncestors.map((id) => ({ header: { id } })),
-          descendants: [],
-          complete: true,
-          root: { header: { id: rootId } },
-        }
-      },
-      observeSession: async (sessionId) => {
-        if (state.teamError) throw new Error('team unavailable')
-        const rows = state.teamCatalog[sessionId] ?? state.teamNodes
-        return {
-          projections: { values: { subagentCatalog: rows } },
-          [Symbol.dispose]: () => {},
-        }
-      },
     },
     llm: {
       listProviders: () => [{ id: 'fake-provider', name: 'Fake Provider' }],
@@ -486,137 +463,44 @@ test('workflow save, activation and switching stay on core state without listing
   assert.equal(slowReads, 0, 'workflow operations and their reload never touch the slow lists')
 })
 
-test('team route returns the running and idle members of the conversation tree', async () => {
-  harness.state.traceRoot = null
-  harness.state.rootTitle = 'Root conversation'
-  harness.state.teamNodes = [
-    {
-      id: 'child-a',
-      parentId: 'session-alpha',
-      depth: 1,
-      path: 'lead/worker',
-      kind: 'child',
-      activity: 'running',
-      mode: 'continuable',
-      label: '研发主管',
-      hasChildren: true,
-    },
-    {
-      id: 'child-b',
-      parentId: 'child-a',
-      depth: 2,
-      kind: 'child',
-      activity: 'inactive',
-      mode: 'one-shot',
-      label: '执行体',
-      hasChildren: false,
-    },
-    {
-      id: 'child-c',
-      parentId: 'session-alpha',
-      depth: 1,
-      kind: 'diagnostic',
-      activity: 'inactive',
-      reason: 'corrupt',
-    },
-  ]
-  const { status, json } = await call(harness.state, `${ROUTES.team}?sessionId=session-alpha`)
-  assert.equal(status, 200)
-  assert.equal(json.rootId, 'session-alpha')
-  assert.equal(json.currentId, 'session-alpha')
-  assert.deepEqual(json.trail, ['session-alpha'])
-  assert.equal(json.nodes.length, 3)
-  assert.equal(json.nodes[0].activity, 'running')
-  assert.equal(json.nodes[0].label, '研发主管')
-  assert.equal(json.nodes[1].activity, 'inactive')
-  assert.equal(json.nodes[2].kind, 'diagnostic')
-  assert.equal(json.nodes[2].reason, 'corrupt')
-  assert.equal(json.truncated, false)
-  harness.state.teamNodes = []
-})
+test('workflow list is metadata-only for the conversation switcher and reflects activation', async (t) => {
+  const box = await isolatedHarness(t)
+  const first = await call(box.state, ROUTES.workflows)
+  assert.equal(first.status, 200)
+  assert.equal(first.json.defaultId, 'default')
+  assert.equal(first.json.activeId, 'default')
+  assert.deepEqual(first.json.workflows.map((workflow) => workflow.id), ['default'])
+  assert.equal(first.json.workflows[0].name, '默认工作流')
+  assert.equal(first.json.workflows[0].active, true)
+  assert.equal(first.json.agents, undefined, 'the switcher list carries no agent payload')
+  assert.equal(first.json.skills, undefined, 'the switcher list carries no skill payload')
+  assert.equal(first.json.sessions, undefined, 'the switcher list carries no session payload')
+  assert.equal(first.json.models, undefined, 'the switcher list carries no model payload')
+  assert.equal(box.state.routes.has('/api/dsh-agent-skill/team'), false, 'the team route is removed')
 
-test('team route maps the catalog createdAt onto each node', async () => {
-  harness.state.traceRoot = null
-  harness.state.teamNodes = [
-    {
-      id: 'child-started',
-      activity: 'inactive',
-      mode: 'continuable',
-      label: '执行体',
-      createdAt: 1_700_000_123_456,
-    },
-    {
-      id: 'child-unstarted',
-      activity: 'inactive',
-      mode: 'one-shot',
-      label: '执行体',
-    },
-  ]
-  const { status, json } = await call(harness.state, `${ROUTES.team}?sessionId=session-alpha`)
-  assert.equal(status, 200)
-  assert.equal(json.nodes.length, 2)
-  assert.equal(json.nodes[0].createdAt, 1_700_000_123_456)
-  assert.equal(json.nodes[1].createdAt, undefined)
-  harness.state.teamNodes = []
-})
-
-test('team route validates the session id, fence and descendant failures', async () => {
-  const missing = await call(harness.state, ROUTES.team)
-  assert.equal(missing.status, 400)
-  assert.equal(missing.json.error, 'session-required')
-
-  const crossOrigin = await call(harness.state, `${ROUTES.team}?sessionId=session-alpha`, {
-    headers: { origin: 'https://evil.example' },
+  const saved = await post(box.state, ROUTES.workflowSave, {
+    name: '对话切换测试',
+    description: 'header switcher metadata',
   })
-  assert.equal(crossOrigin.status, 403)
+  assert.equal(saved.status, 200)
+  const createdId = saved.json.workflow.id
+  const activated = await post(box.state, ROUTES.workflowActivate, { id: createdId })
+  assert.equal(activated.status, 200)
 
-  harness.state.teamError = true
-  const failed = await call(harness.state, `${ROUTES.team}?sessionId=session-alpha`)
-  assert.equal(failed.status, 500)
-  assert.equal(failed.json.error, 'team-unavailable')
-  harness.state.teamError = false
-})
+  const list = await call(box.state, ROUTES.workflows)
+  assert.equal(list.status, 200)
+  assert.equal(list.json.activeId, createdId)
+  assert.deepEqual(list.json.workflows.map((workflow) => workflow.id), ['default', createdId])
+  assert.equal(list.json.workflows.find((workflow) => workflow.id === createdId).active, true)
+  assert.equal(list.json.workflows.find((workflow) => workflow.id === createdId).description, 'header switcher metadata')
+  assert.equal(list.json.workflows.find((workflow) => workflow.id === 'default').active, false)
 
-test('team route expands one branch on demand', async () => {
-  harness.state.traceRoot = null
-  harness.state.teamCatalog = {
-    'child-a': [
-      { id: 'grand-1', activity: 'running', mode: 'continuable', label: '执行体' },
-    ],
-  }
-  const { status, json } = await call(
-    harness.state,
-    `${ROUTES.team}?sessionId=session-alpha&parentId=child-a`,
-  )
-  assert.equal(status, 200)
-  assert.equal(json.parentId, 'child-a')
-  assert.equal(json.rootId, 'session-alpha')
-  assert.equal(json.nodes.length, 1)
-  assert.equal(json.nodes[0].id, 'grand-1')
-  assert.equal(json.nodes[0].parentId, 'child-a')
-  assert.equal(json.nodes[0].activity, 'running')
-  harness.state.teamCatalog = {}
-})
-
-test('team route returns the root-to-current trail in order', async () => {
-  harness.state.traceRoot = 'root-session'
-  harness.state.traceAncestors = ['mid-session', 'root-session']
-  const { status, json } = await call(harness.state, `${ROUTES.team}?sessionId=child-session`)
-  assert.equal(status, 200)
-  assert.deepEqual(json.trail, ['root-session', 'mid-session', 'child-session'])
-  harness.state.traceRoot = null
-  harness.state.traceAncestors = []
-})
-
-test('team route traces a child conversation back to its root', async () => {
-  harness.state.traceRoot = 'root-session'
-  harness.state.teamNodes = []
-  const { status, json } = await call(harness.state, `${ROUTES.team}?sessionId=child-session`)
-  assert.equal(status, 200)
-  assert.equal(json.rootId, 'root-session')
-  assert.equal(json.currentId, 'child-session')
-  assert.deepEqual(json.trail, ['root-session', 'child-session'])
-  harness.state.traceRoot = null
+  const wrongMethod = await call(box.state, ROUTES.workflows, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  })
+  assert.equal(wrongMethod.status, 405)
 })
 
 test('model route resolves reasoning efforts for one exact route', async () => {
